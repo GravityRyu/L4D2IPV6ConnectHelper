@@ -59,8 +59,24 @@ static int port(NSTextField *field) {
     return (int)value.integerValue;
 }
 
+@interface EndpointField : NSTextField
+@end
+
+@implementation EndpointField
+- (void)mouseDown:(NSEvent *)event {
+    if (event.clickCount == 2 && self.enabled && !self.hidden)
+        [self sendAction:self.action to:self.target];
+}
+
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+}
+@end
+
 @implementation AppDelegate {
     NSTextField *_server, *_remotePort, *_localPort, *_command, *_status;
+    EndpointField *_endpoint;
+    BOOL _revealed;
     NSPopUpButton *_local4, *_local6;
     NSButton *_toggle, *_copy;
     NSImageView *_indicator;
@@ -90,13 +106,21 @@ static int port(NSTextField *field) {
     _status.accessibilityLabel = @"转发状态";
     _status.textColor = NSColor.secondaryLabelColor;
     _status.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    _status.selectable = YES;
     _status.maximumNumberOfLines = 2;
+    _endpoint = [EndpointField labelWithString:@""];
+    _endpoint.hidden = YES;
+    _endpoint.font = _status.font;
+    _endpoint.textColor = _status.textColor;
+    _endpoint.accessibilityLabel = @"转发目标";
+    _endpoint.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _endpoint.target = self;
+    _endpoint.action = @selector(toggleAddress:);
     _toggle = [NSButton buttonWithTitle:@"启动转发" target:self action:@selector(toggle:)];
     _toggle.keyEquivalent = @"\r";
-    NSStackView *statusRow = [NSStackView stackViewWithViews:@[_indicator, _status]];
+    // The spacer keeps the clickable view as narrow as its text.
+    NSStackView *statusRow = [NSStackView stackViewWithViews:@[_indicator, _status, _endpoint, [NSView new]]];
     statusRow.spacing = 4;
-    [_status setContentHuggingPriority:200 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_endpoint setContentCompressionResistancePriority:500 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     NSBox *line = [NSBox new];
     line.boxType = NSBoxSeparator;
@@ -162,9 +186,28 @@ static int port(NSTextField *field) {
         field.enabled = enabled;
 }
 
+- (void)showAddress:(BOOL)reveal {
+    _revealed = reveal;
+    NSString *host = trimmed(_server);
+    if (reveal)
+        host = [NSString stringWithFormat:@"[%s]", _relay->remoteAddress().c_str()];
+    else if ([host containsString:@":"])
+        host = @"已隐藏";
+    _endpoint.stringValue = [NSString stringWithFormat:@"%@:%d", host, port(_remotePort)];
+    _endpoint.toolTip = reveal ? @"双击隐藏 IPv6 地址" : @"双击显示 IPv6 地址";
+    _endpoint.hidden = NO;
+}
+
+- (void)toggleAddress:(id)sender {
+    if (_relay) [self showAddress:!_revealed];
+}
+
 - (void)toggle:(id)sender {
     if (_relay) {
         _relay.reset();
+        _endpoint.hidden = YES;
+        _endpoint.stringValue = @"";
+        _endpoint.toolTip = nil;
         _command.stringValue = @"";
         _copy.title = @"复制";
         _copy.enabled = NO;
@@ -199,15 +242,14 @@ static int port(NSTextField *field) {
         try {
             auto relay = std::make_shared<l4d::Relay>(config);
             NSString *command = @(relay->command().c_str());
-            NSString *active = [NSString stringWithFormat:@"转发中  [%s]:%d",
-                                relay->remoteAddress().c_str(), config.remotePort];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_relay = relay;
                 self->_command.stringValue = command;
                 self->_copy.enabled = YES;
                 self->_toggle.title = @"停止转发";
                 self->_toggle.enabled = YES;
-                [self showStatus:active image:NSImageNameStatusAvailable];
+                [self showStatus:@"转发中" image:NSImageNameStatusAvailable];
+                [self showAddress:NO];
             });
         } catch (const std::exception &e) {
             NSString *message = @(e.what());

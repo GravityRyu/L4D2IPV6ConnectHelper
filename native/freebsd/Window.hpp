@@ -7,9 +7,11 @@
 #include <QComboBox>
 #include <QFontDatabase>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QThreadPool>
@@ -27,6 +29,8 @@ class Window final : public QWidget {
     QLineEdit *command = new QLineEdit;
     QPushButton *copy = new QPushButton(QIcon::fromTheme("edit-copy"), "复制");
     QLabel *status = new QLabel;
+    QLabel *endpoint = new QLabel;
+    bool addressVisible = false;
     QPushButton *toggle = new QPushButton;
     std::shared_ptr<l4d::Relay> relay;
     QThreadPool startup;
@@ -65,11 +69,46 @@ class Window final : public QWidget {
         local6->setEnabled(enabled);
     }
 
+    void showAddress(bool reveal)
+    {
+        addressVisible = reveal;
+        if (!relay) {
+            endpoint->hide();
+            endpoint->clear();
+            endpoint->setToolTip({});
+            return;
+        }
+
+        QString host = server->text().trimmed();
+        if (reveal)
+            host = "[" + QString::fromStdString(relay->remoteAddress()) + "]";
+        else if (host.contains(':'))
+            host = "已隐藏";
+        endpoint->setText(host + ":" + QString::number(remotePort->value()));
+        endpoint->setToolTip(reveal ? "双击隐藏 IPv6 地址" : "双击显示 IPv6 地址");
+        endpoint->show();
+    }
+
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (object == endpoint && event->type() == QEvent::MouseButtonDblClick &&
+            relay && endpoint->isVisible() && endpoint->isEnabled()) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton &&
+                endpoint->contentsRect().contains(mouse->position().toPoint())) {
+                showAddress(!addressVisible);
+                return true;
+            }
+        }
+        return QWidget::eventFilter(object, event);
+    }
+
     void toggleRelay()
     {
         if (relay) {
             relay.reset();
             command->clear();
+            showAddress(false);
             status->setText("已停止");
             setEditing(true);
             updateActions();
@@ -99,9 +138,8 @@ class Window final : public QWidget {
                 relay = result;
                 if (relay) {
                     command->setText(QString::fromStdString(relay->command()));
-                    status->setText(QString("正在转发至 [%1]:%2")
-                        .arg(QString::fromStdString(relay->remoteAddress()))
-                        .arg(remotePort->value()));
+                    status->setText("转发中");
+                    showAddress(false);
                 } else {
                     status->setText(error);
                     setEditing(true);
@@ -120,6 +158,7 @@ public:
         command->setObjectName("command");
         copy->setObjectName("copy");
         status->setObjectName("status");
+        endpoint->setObjectName("endpoint");
         toggle->setObjectName("toggle");
         server->setPlaceholderText("域名或 IPv6 地址");
         server->setClearButtonEnabled(true);
@@ -138,6 +177,12 @@ public:
         status->setTextInteractionFlags(Qt::TextSelectableByMouse);
         status->setWordWrap(true);
         status->setText("未启动");
+        endpoint->setTextFormat(Qt::PlainText);
+        endpoint->setTextInteractionFlags(Qt::NoTextInteraction);
+        endpoint->setCursor(Qt::PointingHandCursor);
+        endpoint->setMinimumWidth(1);
+        endpoint->installEventFilter(this);
+        endpoint->hide();
         toggle->setDefault(true);
 
         auto *layout = new QGridLayout(this);
@@ -159,7 +204,11 @@ public:
         layout->addWidget(label("游戏指令", command), 4, 0, Qt::AlignRight);
         layout->addWidget(command, 4, 1, 1, 2);
         layout->addWidget(copy, 4, 3);
-        layout->addWidget(status, 5, 0, 1, 3);
+        auto *statusRow = new QHBoxLayout;
+        statusRow->addWidget(status);
+        statusRow->addWidget(endpoint, 0, Qt::AlignLeft | Qt::AlignVCenter);
+        statusRow->addStretch();
+        layout->addLayout(statusRow, 5, 0, 1, 3);
         layout->addWidget(toggle, 5, 3);
 
         connect(server, &QLineEdit::textChanged, this, &Window::updateActions);

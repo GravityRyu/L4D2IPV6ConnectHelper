@@ -1,4 +1,5 @@
 #import "AppDelegate.h"
+#include <initializer_list>
 
 // Render only the test window's own content, without activating it on the desktop.
 static void snapshot(NSView *view, NSString *file) {
@@ -23,6 +24,26 @@ static void click(NSButton *button) {
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
+static void mouseClick(NSWindow *window, NSPoint point, int count) {
+    for (int i = 1; i <= count; ++i) {
+        for (NSEventType type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+            NSEvent *event = [NSEvent mouseEventWithType:type location:point modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+                context:nil eventNumber:i clickCount:i pressure:1];
+            // The test window stays offscreen, so route events to the hit-tested view.
+            NSView *hit = [window.contentView hitTest:point];
+            if (type == NSEventTypeLeftMouseDown) [hit mouseDown:event];
+            else [hit mouseUp:event];
+        }
+    }
+    [window.contentView layoutSubtreeIfNeeded];
+}
+
+static NSPoint center(NSView *view) {
+    [view.window.contentView layoutSubtreeIfNeeded];
+    return [view convertPoint:NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds)) toView:nil];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -36,6 +57,8 @@ int main(int argc, char **argv) {
         NSButton *copy = [app valueForKey:@"copy"];
         NSTextField *command = [app valueForKey:@"command"];
         NSTextField *status = [app valueForKey:@"status"];
+        NSTextField *endpoint = [app valueForKey:@"endpoint"];
+        NSImageView *indicator = [app valueForKey:@"indicator"];
         if (![local4.titleOfSelectedItem isEqual:@"127.0.0.1"] ||
             ![local6.titleOfSelectedItem isEqual:@"自动"] ||
             localPort.intValue != 33233 || remotePort.intValue != 50721 || copy.enabled)
@@ -49,17 +72,40 @@ int main(int argc, char **argv) {
             return 2;
 
         localPort.stringValue = @"33233";
-        for (int attempt = 0; attempt < 2; ++attempt) {
+        for (NSString *host in @[@" localhost ", @"localhost", @"::1", @"[::1]"]) {
+            server.stringValue = host;
             click(toggle);
+            NSString *hidden = [host containsString:@":"] ? @"已隐藏:50721" : @"localhost:50721";
             if (!copy.enabled || server.enabled ||
                 ![command.stringValue isEqual:@"connect 127.0.0.1:33233"] ||
-                ![status.stringValue containsString:@"::1"]) {
+                ![status.stringValue isEqual:@"转发中"] || endpoint.hidden || endpoint.selectable ||
+                ![endpoint.stringValue isEqual:hidden] || [endpoint.toolTip containsString:@"::1"] ||
+                ![endpoint.accessibilityValue isEqual:hidden]) {
                 NSLog(@"Relay failed: %@", status.stringValue);
                 return 3;
             }
-            if (attempt == 0 && argc > 2) snapshot(app.window.contentView, @(argv[2]));
+            if ([host isEqual:@"localhost"] && argc > 2) snapshot(app.window.contentView, @(argv[2]));
+
+            NSPoint target = center(endpoint);
+            mouseClick(app.window, target, 1);
+            if (![endpoint.stringValue isEqual:hidden]) return 5;
+            for (NSPoint other : {center(status), center(indicator), NSMakePoint(target.x + 120, target.y)}) {
+                mouseClick(app.window, other, 2);
+                if (![endpoint.stringValue isEqual:hidden]) return 5;
+            }
+            mouseClick(app.window, target, 2);
+            if (![endpoint.stringValue isEqual:@"[::1]:50721"]) return 6;
+            if ([host isEqual:@"localhost"] && argc > 3) snapshot(app.window.contentView, @(argv[3]));
+            mouseClick(app.window, center(endpoint), 2);
+            if (![endpoint.stringValue isEqual:hidden] || ![endpoint.accessibilityValue isEqual:hidden])
+                return 7;
+
+            // Stop while revealed. Neither a stray click nor a restart may restore it.
+            mouseClick(app.window, center(endpoint), 2);
             click(toggle);
-            if (copy.enabled || !server.enabled || command.stringValue.length)
+            mouseClick(app.window, target, 2);
+            if (copy.enabled || !server.enabled || command.stringValue.length ||
+                !endpoint.hidden || endpoint.stringValue.length || endpoint.toolTip)
                 return 4;
         }
     }
