@@ -73,16 +73,17 @@ void Widget::getServerIPV6()
 
 void Widget::link()
 {
+	constexpr int localPort = 33233;
 	delete udp6to4;
 	try
 	{
 		udp6to4 = new UdpForwarder(ui->serverip->text(), ui->serverport->value(), ui->localIpv4Addr->currentText(),
-		                           ui->localipv6Addr->currentText(), 11451, this);
+		                           ui->localipv6Addr->currentText(), localPort, this);
 	}
 	catch (std::runtime_error &e)
 	{
 		QMessageBox::critical(nullptr, "错误", e.what());
 	}
 	ui->start->setEnabled(false);
-	ui->linkCmd->setText(QString("connect %0:%1").arg(ui->localIpv4Addr->currentText(), "11451"));
+	ui->linkCmd->setText(QString("connect %0:%1").arg(ui->localIpv4Addr->currentText(), QString::number(localPort)));
 }

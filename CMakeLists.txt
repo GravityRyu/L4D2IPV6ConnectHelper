@@ -1,6 +1,18 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.16)
+
+if(CMAKE_HOST_APPLE)
+    set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "Build for Apple Silicon")
+endif()
 
 project(ipv6fowarder LANGUAGES CXX)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    include(CTest)
+    add_subdirectory(native)
+    return()
+endif()
 
 # 更改编码为UF-8
 if(MSVC)

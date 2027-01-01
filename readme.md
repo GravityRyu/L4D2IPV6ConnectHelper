@@ -1,84 +1,77 @@
-求生之路IPV6连接工具
-============
+# L4D2 IPv6 联机助手
 
-L4D2IPV6ConnectHelper
-============
+这是 [ll2594/L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper) 的 macOS 和 FreeBSD 移植版。游戏只需连接本地 IPv4 端口，助手通过 UDP 把数据转发到 IPv6 服务器，再把回复送回游戏。
 
-Homepage: https://github.com/ll2594/L4D2IPV6ConnectHelper
+macOS（Apple Silicon）使用 AppKit，已通过本机 UDP 回环和界面测试。FreeBSD 使用 Qt 6 Widgets，尚未在 FreeBSD 上编译验证。两个平台都还没有进行游戏内联机测试。
 
-介绍Introduction
-------------
+## 联机
 
-一个基于Qt的简单项目，实现让求生之路连接纯IPV6服务器。
-A Simple project based on Qt,which can make Left 4 Dead 2 to connect IPV6 Server.]
+![macOS 联机助手窗口](img/macos.png)
 
-编译Compilation
------------
+1. 在运行游戏的电脑上打开助手，填入服务器域名或 IPv6 地址。支持 `::1` 或 `[::1]` 这样的地址格式，端口单独填写。
+2. 把远程端口改为服务器提供的 UDP 端口。初始值沿用上游的 `50721`。通常可以保留本地 IPv4 `127.0.0.1`、本地端口 `33233` 和本地 IPv6「自动」。
+3. 点击「启动转发」。助手会解析域名并显示目标 IPv6。点击「复制」，将指令粘贴到游戏开发者控制台运行。默认指令为 `connect 127.0.0.1:33233`。
+4. 游戏期间保持助手运行。要更换服务器或端口，先点击「停止转发」。
 
-支持:Windows,Linux
+「转发中」表示本地转发器已经启动。实际联机还需要本机能通过 IPv6 访问服务器，并且服务端能在指定端口接收 UDP。如果域名只有 IPv4 记录，请向服主索取 IPv6 地址。若本地端口被占用，改用其他空闲端口并重新复制指令。
 
-Supports: Windows, Linux
+每个实例按最近发包的游戏客户端回传数据。默认只监听本机回环地址。若手动选择局域网 IPv4，网络中的其他设备也可能向该地址发包。本地 IPv6 源端口由系统分配。
 
-1. 克隆项目 Clone
-   
-   ```bash
-   git clone https://github.com/ll2594/L4D2IPV6ConnectHelper.git
-   ```
+## 从源码构建
 
-2. cmake and build
-   
-   如果cmake提示找不到Qt，请手动指定Qt路径，在CmakeLists.txt添加
-   
-   If cmake prompts that Qt cannot be found, please manually specify the Qt path and add it in CmakeLists.txt
-   
-   > set(Qt5_DIR "C:/Qt/Qt5.14.2/5.14.2/msvc2017_64/lib/cmake/Qt5"
-   
-   ```bash
-   cmake -S . -B build
-   cd build
-   make
-   ```
+在这份移植版源码的根目录运行命令。macOS 和 FreeBSD 共用 C++17 转发代码。保留的旧版 Qt 5 工程只在其他平台构建。
 
-使用方法Usage
-----------------------------
+### macOS（仅 Apple Silicon）
 
-## 客户端 Client
+需要 Xcode Command Line Tools 和 CMake。装有 Homebrew 时可用 `brew install cmake` 安装 CMake。GUI 无需 Qt。
 
-选择本机对应的IPV4和IPV6地址，输入服务端的IPV6域名，点击获取服务器IPV6，输入远程服务器IPV6端口，点击启动转发器，服务器连接指令将显示在下方，复制粘贴近游戏，enjoy it!
-
-Select the IPV4 and IPV6 addresses corresponding to the local machine, enter the IPV6 domain name of the server, click to obtain the server's IPV6, enter the remote server's IPV6 port, click to start the router, the server connection command will be displayed below, copy and paste near the game, enjoy it!
-
-![](https://github.com/ll2594/L4D2IPV6ConnectHelper/blob/main/img/ui.png)
-
-## 服务端 Server
-
-至于服务端，请使用socat，我们提供了一个工具来生成socat命令
-
-As Server,Please use socat,We Provide a tool to gen sockat command.
-
-1. 安装socat
-2. install socat 
-
-```bash
-apt install socat # debian/Ubuntu
-yum install socat #centos 
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake --build build --parallel
+open build/native/L4D2Helper.app
 ```
 
-2. 使用socatCmdGenerator生成命令
-3. gen command 
+### FreeBSD
 
-```bash
-./socatCmdGenerator <你的服务端域名> <你的服务端IPV6端口> <你的服务端IPV4端口>
+在 FreeBSD 桌面机上安装依赖。以下 `pkg` 命令需要管理员权限。
+
+```sh
+pkg install cmake qt6-base
 ```
 
-3. 复制生成的命令，运行
-4. copy command ,paste,and run
+用普通用户构建、运行。安装到用户目录后，确保 `$HOME/.local/bin` 在桌面会话的 `PATH` 中，便可从应用菜单启动。
 
-致谢 Thanks
-----------------------------
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/native/l4d2-helper
+cmake --install build --prefix "$HOME/.local"
+```
 
-感谢贴吧用户[🤤🤤🤤](https://tieba.baidu.com/home/main?id=tb.1.e1fbdec0.HIZFbFNTZqjjjUdjvUI30w%3Ft%3D1647573978) 提供的思路，原帖链接->[https://tieba.baidu.com/p/821528821](https://tieba.baidu.com/p/8215288821)   
+### 测试
 
-如果觉得项目不错，请点一点Star，谢谢
+```sh
+(cd build && ctest --output-on-failure)
+```
 
-If you think the project is good, please Star the Project, thanks a lot.
+测试会临时占用 `127.0.0.1:33233`，FreeBSD 界面测试还会用到 `33234`。请先停止正在运行的转发。测试需要 IPv4 和 IPv6 回环，macOS 的界面测试还需要已登录的桌面会话。使用 `-DBUILD_TESTING=OFF` 可以只构建应用和命令行工具。
+
+## 服主工具
+
+如果服务器已经提供 IPv6 UDP 端口，玩家无需运行本节命令。只有 IPv4 游戏服务的服主可以在双栈服务器上安装 `socat`，用随附的命令生成器列出转发命令。例如将服务器 IPv6 端口 `50721` 转发至本机 IPv4 端口 `27015`，请将示例域名替换成解析到该机 IPv6 地址的域名。
+
+```sh
+./build/native/socatCmdGenerator server.example.org 50721 27015
+```
+
+生成器只打印候选命令。选择游戏服务实际监听的 IPv4 地址对应的那一行，在服务器上运行。
+
+## English
+
+This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. Enter a hostname or IPv6 literal, set the server port (default `50721`), then start forwarding and copy the command into the game console. With the default settings, use `connect 127.0.0.1:33233`. Keep the helper running while playing. Build with CMake and Apple’s Command Line Tools on macOS (Apple Silicon only), or CMake and Qt 6 Widgets on FreeBSD. See the platform commands above.
+
+## 致谢
+
+感谢 [ll2594](https://github.com/ll2594) 开发并分享 [L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper)。本分支沿用了原项目的 IPv4 与 IPv6 双向 UDP 转发方案和服务端 `socat` 命令生成工具的设计。
+
+也感谢原项目提到的贴吧用户 [🤤🤤🤤](https://tieba.baidu.com/home/main?id=tb.1.e1fbdec0.HIZFbFNTZqjjjUdjvUI30w%3Ft%3D1647573978) 分享[转发思路](https://tieba.baidu.com/p/8215288821)。

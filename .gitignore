@@ -2,4 +2,7 @@
 
 # CMake
 cmake-build-*/
+/build*/
+/dist/
+.DS_Store
 
