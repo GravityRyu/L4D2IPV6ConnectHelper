@@ -1,0 +1,211 @@
+#include "Relay.hpp"
+
+#include <iphlpapi.h>
+
+#include <algorithm>
+#include <stdexcept>
+#include <thread>
+
+namespace l4d {
+namespace {
+
+void ensureWinsock()
+{
+    struct Winsock {
+        Winsock()
+        {
+            WSADATA data{};
+            if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
+                throw std::runtime_error("初始化 Winsock 失败");
+        }
+        ~Winsock() { WSACleanup(); }
+    };
+    static Winsock winsock;
+}
+
+[[noreturn]] void fail(const char *action)
+{
+    const int error = WSAGetLastError();
+    throw std::runtime_error(std::string(action) + "（Winsock " + std::to_string(error) + "）");
+}
+
+std::string numericAddress(const sockaddr *address, int length)
+{
+    char host[NI_MAXHOST];
+    if (getnameinfo(address, length, host, sizeof(host), nullptr, 0, NI_NUMERICHOST) != 0)
+        throw std::runtime_error("读取 IP 地址失败");
+    return host;
+}
+
+sockaddr_in6 lookup(std::string host, bool local = false)
+{
+    ensureWinsock();
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+        host = host.substr(1, host.size() - 2);
+    if (host.empty() || host.size() >= NI_MAXHOST || host.find('\0') != std::string::npos)
+        throw std::runtime_error("请输入 IPv6 地址或域名");
+
+    wchar_t name[NI_MAXHOST];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, host.c_str(), -1, name, NI_MAXHOST))
+        throw std::runtime_error("域名编码无效");
+
+    ADDRINFOW hints{};
+    hints.ai_family = AF_INET6;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_flags = local ? AI_NUMERICHOST : 0;
+    ADDRINFOW *results = nullptr;
+    if (GetAddrInfoW(name, nullptr, &hints, &results) != 0)
+        throw std::runtime_error("无法解析 IPv6 地址，请检查域名和网络连接");
+    const auto address = *reinterpret_cast<const sockaddr_in6 *>(results->ai_addr);
+    FreeAddrInfoW(results);
+    if (IN6_IS_ADDR_V4MAPPED(&address.sin6_addr) || IN6_IS_ADDR_UNSPECIFIED(&address.sin6_addr))
+        throw std::runtime_error("请输入有效的 IPv6 地址");
+    return address;
+}
+
+} // namespace
+
+std::vector<std::string> localAddresses(int family)
+{
+    ensureWinsock();
+    std::vector<std::string> addresses;
+    ULONG size = 15 * 1024;
+    std::vector<unsigned char> storage;
+    IP_ADAPTER_ADDRESSES *adapters = nullptr;
+    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG result;
+    do {
+        storage.resize(size);
+        adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(storage.data());
+        result = GetAdaptersAddresses(family, flags, nullptr, adapters, &size);
+    } while (result == ERROR_BUFFER_OVERFLOW);
+    if (result != NO_ERROR)
+        return addresses;
+
+    for (auto *adapter = adapters; adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp) continue;
+        for (auto *entry = adapter->FirstUnicastAddress; entry; entry = entry->Next) {
+            const auto &address = entry->Address;
+            if (!address.lpSockaddr || address.lpSockaddr->sa_family != family) continue;
+            auto ip = numericAddress(address.lpSockaddr, address.iSockaddrLength);
+            if (std::find(addresses.begin(), addresses.end(), ip) == addresses.end())
+                addresses.push_back(ip);
+        }
+    }
+    return addresses;
+}
+
+std::string resolveIPv6(const std::string &server)
+{
+    const auto address = lookup(server);
+    return numericAddress(reinterpret_cast<const sockaddr *>(&address), sizeof(address));
+}
+
+struct Relay::State {
+    SOCKET ipv4 = INVALID_SOCKET;
+    SOCKET ipv6 = INVALID_SOCKET;
+    WSAEVENT events[3]{}; // Stop, IPv4 readable, IPv6 readable.
+    std::thread worker;
+    std::string command;
+    std::string remote;
+
+    ~State()
+    {
+        if (worker.joinable()) {
+            WSASetEvent(events[0]);
+            worker.join();
+        }
+        if (ipv4 != INVALID_SOCKET) closesocket(ipv4);
+        if (ipv6 != INVALID_SOCKET) closesocket(ipv6);
+        for (auto event : events)
+            if (event != WSA_INVALID_EVENT) WSACloseEvent(event);
+    }
+
+    void run()
+    {
+        sockaddr_in game{};
+        char packet[65536];
+        for (;;) {
+            const auto ready = WSAWaitForMultipleEvents(3, events, FALSE, WSA_INFINITE, FALSE);
+            if (ready == WSA_WAIT_EVENT_0 || ready == WSA_WAIT_FAILED) return;
+
+            // Check both directions on each wake so an active client cannot starve replies.
+            WSANETWORKEVENTS pending{};
+            if (WSAEnumNetworkEvents(ipv4, events[1], &pending) == SOCKET_ERROR) return;
+            if (pending.lNetworkEvents & FD_READ) {
+                sockaddr_in sender{};
+                int length = sizeof(sender);
+                const int n = recvfrom(ipv4, packet, sizeof(packet), 0,
+                                       reinterpret_cast<sockaddr *>(&sender), &length);
+                if (n >= 0) {
+                    game = sender; // Reconnecting can change the game's source port.
+                    send(ipv6, packet, n, 0);
+                }
+            }
+            if (WSAEnumNetworkEvents(ipv6, events[2], &pending) == SOCKET_ERROR) return;
+            if (pending.lNetworkEvents & FD_READ) {
+                const int n = recv(ipv6, packet, sizeof(packet), 0);
+                if (n >= 0 && game.sin_port)
+                    sendto(ipv4, packet, n, 0, reinterpret_cast<const sockaddr *>(&game), sizeof(game));
+            }
+        }
+    }
+};
+
+Relay::Relay(const Config &config) : state(std::make_unique<State>())
+{
+    ensureWinsock();
+    if (config.localPort < 1 || config.localPort > 65535 ||
+        config.remotePort < 1 || config.remotePort > 65535)
+        throw std::runtime_error("端口应在 1 到 65535 之间");
+
+    sockaddr_in local4{};
+    local4.sin_family = AF_INET;
+    local4.sin_port = htons(static_cast<unsigned short>(config.localPort));
+    if (inet_pton(AF_INET, config.local4.c_str(), &local4.sin_addr) != 1 ||
+        local4.sin_addr.s_addr == INADDR_ANY)
+        throw std::runtime_error("请选择有效的本地 IPv4 地址");
+
+    auto remote = lookup(config.server);
+    remote.sin6_port = htons(static_cast<unsigned short>(config.remotePort));
+    sockaddr_in6 local6{};
+    local6.sin6_family = AF_INET6;
+    if (!config.local6.empty())
+        local6 = lookup(config.local6, true);
+
+    state->ipv4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (state->ipv4 == INVALID_SOCKET)
+        fail("创建 IPv4 套接字失败");
+    state->ipv6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (state->ipv6 == INVALID_SOCKET)
+        fail("创建 IPv6 套接字失败");
+    const BOOL exclusive = TRUE;
+    if (setsockopt(state->ipv4, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   reinterpret_cast<const char *>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR ||
+        bind(state->ipv4, reinterpret_cast<const sockaddr *>(&local4), sizeof(local4)) == SOCKET_ERROR)
+        fail("绑定本地 IPv4 端口失败");
+    if (bind(state->ipv6, reinterpret_cast<const sockaddr *>(&local6), sizeof(local6)) == SOCKET_ERROR)
+        fail("绑定本地 IPv6 地址失败");
+    if (connect(state->ipv6, reinterpret_cast<const sockaddr *>(&remote), sizeof(remote)) == SOCKET_ERROR)
+        fail("连接 IPv6 服务器失败");
+
+    for (auto &event : state->events) {
+        event = WSACreateEvent();
+        if (event == WSA_INVALID_EVENT) fail("创建网络事件失败");
+    }
+    // WSAEventSelect also switches each socket to nonblocking mode.
+    if (WSAEventSelect(state->ipv4, state->events[1], FD_READ) == SOCKET_ERROR ||
+        WSAEventSelect(state->ipv6, state->events[2], FD_READ) == SOCKET_ERROR)
+        fail("监听 UDP 事件失败");
+
+    state->command = "connect " + config.local4 + ":" + std::to_string(config.localPort);
+    state->remote = numericAddress(reinterpret_cast<const sockaddr *>(&remote), sizeof(remote));
+    state->worker = std::thread(&State::run, state.get());
+}
+
+Relay::~Relay() = default;
+
+std::string Relay::command() const { return state->command; }
+std::string Relay::remoteAddress() const { return state->remote; }
+
+} // namespace l4d

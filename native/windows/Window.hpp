@@ -1,0 +1,373 @@
+#pragma once
+
+#include <winsock2.h>
+#include <windows.h>
+#include <commctrl.h>
+#include "Relay.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <future>
+
+namespace l4d {
+
+class Window {
+public:
+    static constexpr auto title = L"L4D2 IPv6 联机助手";
+    enum Id { Server = 1001, RemotePort, Local4, LocalPort, Local6, Command, Copy, Status, Endpoint, Toggle };
+
+    HWND create(HINSTANCE instance)
+    {
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES};
+        InitCommonControlsEx(&controls);
+        WNDCLASSW wc{};
+        wc.hInstance = instance;
+        wc.lpszClassName = L"L4D2Helper";
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.lpfnWndProc = procedure;
+        if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+            return nullptr;
+        hwnd = CreateWindowExW(0, wc.lpszClassName, title, style, CW_USEDEFAULT, CW_USEDEFAULT,
+                               560, 254, nullptr, nullptr, instance, this);
+        if (!hwnd) return nullptr;
+        createControls();
+        layout(GetDpiForWindow(hwnd), nullptr);
+        return hwnd;
+    }
+
+    ~Window()
+    {
+        if (hwnd) DestroyWindow(hwnd);
+        if (font) DeleteObject(font);
+    }
+
+private:
+    static constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    enum { ServerLabel = 1100, RemoteLabel, Local4Label, PortLabel, Local6Label, CommandLabel, Divider };
+    enum { StartupTimer = 1, CopyTimer };
+    HWND hwnd = nullptr, tooltip = nullptr;
+    HFONT font = nullptr;
+    UINT dpi = 96;
+    std::unique_ptr<Relay> relay;
+    std::future<std::unique_ptr<Relay>> startup;
+    std::wstring hiddenEndpoint, portSuffix;
+    bool revealed = false;
+
+    HWND item(int id) const { return GetDlgItem(hwnd, id); }
+    int px(int dip) const { return MulDiv(dip, dpi, 96); }
+
+    static std::wstring wide(const std::string &text)
+    {
+        int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+        std::wstring result(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), n);
+        return result;
+    }
+
+    static std::string utf8(const std::wstring &text)
+    {
+        int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+        std::string result(n, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), n, nullptr, nullptr);
+        return result;
+    }
+
+    std::wstring text(int id) const
+    {
+        std::wstring value(GetWindowTextLengthW(item(id)) + 1, L'\0');
+        value.resize(GetWindowTextW(item(id), value.data(), static_cast<int>(value.size())));
+        auto first = value.find_first_not_of(L" \r\n\t");
+        if (first == std::wstring::npos) return {};
+        return value.substr(first, value.find_last_not_of(L" \r\n\t") - first + 1);
+    }
+
+    void createControls()
+    {
+        auto add = [&](int id, LPCWSTR type, LPCWSTR caption, DWORD flags, DWORD ex = 0) {
+            return CreateWindowExW(ex, type, caption, WS_CHILD | WS_VISIBLE | flags, 0, 0, 0, 0,
+                                   hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                   GetModuleHandleW(nullptr), nullptr);
+        };
+        constexpr DWORD label = SS_RIGHT | SS_CENTERIMAGE;
+        constexpr DWORD edit = WS_TABSTOP | ES_AUTOHSCROLL;
+        constexpr DWORD combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
+        add(ServerLabel, L"STATIC", L"服务器(&S)", label);
+        add(Server, L"EDIT", L"", edit, WS_EX_CLIENTEDGE);
+        SendMessageW(item(Server), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"域名或 IPv6 地址"));
+        add(RemoteLabel, L"STATIC", L"远程端口(&R)", label);
+        add(RemotePort, L"EDIT", std::to_wstring(defaultRemotePort).c_str(), edit | ES_NUMBER, WS_EX_CLIENTEDGE);
+        add(Local4Label, L"STATIC", L"本地 IPv4(&4)", label);
+        add(Local4, L"COMBOBOX", L"", combo);
+        add(PortLabel, L"STATIC", L"本地端口(&P)", label);
+        add(LocalPort, L"EDIT", std::to_wstring(defaultLocalPort).c_str(), edit | ES_NUMBER, WS_EX_CLIENTEDGE);
+        add(Local6Label, L"STATIC", L"本地 IPv6(&6)", label);
+        add(Local6, L"COMBOBOX", L"", combo);
+        for (Id id : {Local4, Local6}) {
+            HWND box = item(id);
+            const auto *initial = id == Local4 ? L"127.0.0.1" : L"自动";
+            SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(initial));
+            for (const auto &address : localAddresses(id == Local4 ? AF_INET : AF_INET6)) {
+                auto entry = wide(address);
+                if (entry != initial)
+                    SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(entry.c_str()));
+            }
+            SendMessageW(box, CB_SETCURSEL, 0, 0);
+        }
+        add(Divider, L"STATIC", L"", SS_ETCHEDHORZ);
+        add(CommandLabel, L"STATIC", L"游戏指令(&G)", label);
+        add(Command, L"EDIT", L"", edit | ES_READONLY, WS_EX_CLIENTEDGE);
+        SendMessageW(item(Command), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"启动转发后生成"));
+        add(Copy, L"BUTTON", L"复制(&C)", WS_TABSTOP | WS_DISABLED);
+        add(Status, L"STATIC", L"未启动", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS);
+        add(Endpoint, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_NOTIFY | SS_ENDELLIPSIS);
+        ShowWindow(item(Endpoint), SW_HIDE);
+        SetWindowSubclass(item(Endpoint), endpointProc, 1, reinterpret_cast<DWORD_PTR>(this));
+        tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
+                                 0, 0, 0, 0, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        endpointTip(TTM_ADDTOOLW, L"双击显示 IPv6 地址");
+        add(Toggle, L"BUTTON", L"启动转发(&T)", WS_TABSTOP | WS_DISABLED | BS_DEFPUSHBUTTON);
+    }
+
+    void layout(UINT newDpi, const RECT *suggested)
+    {
+        dpi = newDpi;
+        NONCLIENTMETRICSW metrics{sizeof(metrics)};
+        SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
+        HFONT old = font;
+        font = CreateFontIndirectW(&metrics.lfMessageFont);
+        for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (old) DeleteObject(old);
+
+        RECT bounds{0, 0, px(580), px(254)};
+        AdjustWindowRectExForDpi(&bounds, style, FALSE, 0, dpi);
+        int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+        MONITORINFO monitor{sizeof(monitor)};
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+        const auto &area = monitor.rcWork;
+        int x = suggested ? suggested->left : area.left + (area.right - area.left - w) / 2;
+        int y = suggested ? suggested->top : area.top + (area.bottom - area.top - h) / 2;
+        SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+
+        auto place = [&](int id, int left, int top, int width, int height = 26) {
+            MoveWindow(item(id), px(left), px(top), px(width), px(height), TRUE);
+        };
+        place(ServerLabel, 16, 20, 82);   place(Server, 108, 20, 254);
+        place(RemoteLabel, 372, 20, 82);  place(RemotePort, 464, 20, 96);
+        place(Local4Label, 16, 60, 82);   place(Local4, 108, 60, 254, 260);
+        place(PortLabel, 372, 60, 82);    place(LocalPort, 464, 60, 96);
+        place(Local6Label, 16, 100, 82);  place(Local6, 108, 100, 452, 260);
+        place(Divider, 20, 144, 540, 2);
+        place(CommandLabel, 16, 162, 82); place(Command, 108, 162, 346);
+        place(Copy, 464, 160, 96, 30);   place(Toggle, 464, 204, 96, 30);
+        for (Id id : {Local4, Local6}) SendMessageW(item(id), CB_SETITEMHEIGHT, -1, px(20));
+        for (Id id : {Server, RemotePort, LocalPort, Command})
+            SendMessageW(item(id), EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(px(5), px(5)));
+        positionStatus();
+    }
+
+    void positionStatus()
+    {
+        MoveWindow(item(Status), px(20), px(204), px(relay ? 46 : 434), px(30), TRUE);
+        if (!relay) return;
+        HDC dc = GetDC(hwnd);
+        auto old = SelectObject(dc, font);
+        SIZE size{};
+        auto value = text(Endpoint);
+        GetTextExtentPoint32W(dc, value.c_str(), static_cast<int>(value.size()), &size);
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        int height = size.cy;
+        int width = std::min<int>(size.cx + 1, px(382));
+        MoveWindow(item(Endpoint), px(72), px(219) - height / 2, width, height, TRUE);
+    }
+
+    void endpointTip(UINT message, LPCWSTR hint)
+    {
+        TOOLINFOW info{sizeof(info)};
+        info.hwnd = hwnd;
+        info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        info.uId = reinterpret_cast<UINT_PTR>(item(Endpoint));
+        info.lpszText = const_cast<LPWSTR>(hint);
+        SendMessageW(tooltip, message, 0, reinterpret_cast<LPARAM>(&info));
+    }
+
+    void showEndpoint(bool reveal)
+    {
+        revealed = reveal;
+        std::wstring host = reveal ? L"[" + wide(relay->remoteAddress()) + L"]" : hiddenEndpoint;
+        SetWindowTextW(item(Endpoint), (host + portSuffix).c_str());
+        endpointTip(TTM_UPDATETIPTEXTW, reveal ? L"双击隐藏 IPv6 地址" : L"双击显示 IPv6 地址");
+        positionStatus();
+        ShowWindow(item(Endpoint), SW_SHOWNA);
+    }
+
+    static LRESULT CALLBACK endpointProc(HWND field, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR, DWORD_PTR data)
+    {
+        auto &self = *reinterpret_cast<Window *>(data);
+        if (msg == WM_SETCURSOR) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        if (msg == WM_LBUTTONDBLCLK) {
+            RECT bounds{};
+            GetClientRect(field, &bounds);
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            if (self.relay && IsWindowEnabled(field) && (GetWindowLongW(field, GWL_STYLE) & WS_VISIBLE)
+                && PtInRect(&bounds, point))
+                self.showEndpoint(!self.revealed);
+            return 0;
+        }
+        return DefSubclassProc(field, msg, wp, lp);
+    }
+
+    int port(Id id) const
+    {
+        auto value = text(id);
+        if (value.empty() || value.size() > 5 || value.find_first_not_of(L"0123456789") != std::wstring::npos)
+            return 0;
+        int number = std::stoi(value);
+        return number <= 65535 ? number : 0;
+    }
+
+    void setEditing(bool enabled)
+    {
+        for (Id id : {Server, RemotePort, Local4, LocalPort, Local6}) EnableWindow(item(id), enabled);
+    }
+
+    void idle(LPCWSTR message)
+    {
+        ShowWindow(item(Endpoint), SW_HIDE);
+        SetWindowTextW(item(Endpoint), L"");
+        endpointTip(TTM_UPDATETIPTEXTW, L"");
+        SetWindowTextW(item(Command), L"");
+        EnableWindow(item(Copy), FALSE);
+        SetWindowTextW(item(Copy), L"复制(&C)");
+        SetWindowTextW(item(Toggle), L"启动转发(&T)");
+        EnableWindow(item(Toggle), !text(Server).empty());
+        setEditing(true);
+        positionStatus();
+        SetWindowTextW(item(Status), message);
+    }
+
+    void toggle()
+    {
+        if (relay) {
+            relay.reset();
+            idle(L"已停止");
+            return;
+        }
+        Config config;
+        auto host = text(Server);
+        config.server = utf8(host);
+        config.localPort = port(LocalPort);
+        config.remotePort = port(RemotePort);
+        if (!config.localPort || !config.remotePort) {
+            SetWindowTextW(item(Status), L"端口必须是 1 到 65535 的整数");
+            SetFocus(item(config.localPort ? RemotePort : LocalPort));
+            return;
+        }
+        config.local4 = utf8(text(Local4));
+        if (SendMessageW(item(Local6), CB_GETCURSEL, 0, 0) > 0) config.local6 = utf8(text(Local6));
+        hiddenEndpoint = host.find(L':') == std::wstring::npos ? host : L"已隐藏";
+        portSuffix = L":" + std::to_wstring(config.remotePort);
+        setEditing(false);
+        EnableWindow(item(Toggle), FALSE);
+        SetWindowTextW(item(Status), L"正在启动…");
+        // Only the UI thread accesses HWNDs. A pending DNS lookup can safely outlive WM_DESTROY.
+        if (!SetTimer(hwnd, StartupTimer, 40, nullptr)) return idle(L"无法启动，请重试");
+        try {
+            startup = std::async(std::launch::async, [config] { return std::make_unique<Relay>(config); });
+        } catch (const std::exception &) {
+            KillTimer(hwnd, StartupTimer);
+            idle(L"无法启动转发线程，请重试");
+        }
+    }
+
+    void pollStartup()
+    {
+        if (!startup.valid() || startup.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        KillTimer(hwnd, StartupTimer);
+        try {
+            relay = startup.get();
+        } catch (const std::exception &error) {
+            return idle(wide(error.what()).c_str());
+        }
+        SetWindowTextW(item(Command), wide(relay->command()).c_str());
+        EnableWindow(item(Copy), TRUE);
+        SetWindowTextW(item(Status), L"转发中");
+        SetWindowTextW(item(Toggle), L"停止转发(&T)");
+        EnableWindow(item(Toggle), TRUE);
+        showEndpoint(false);
+        SetFocus(item(Copy));
+    }
+
+    bool copyCommand()
+    {
+        auto value = text(Command);
+        auto bytes = (value.size() + 1) * sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!memory) return false;
+        if (auto data = GlobalLock(memory)) {
+            std::memcpy(data, value.c_str(), bytes);
+            GlobalUnlock(memory);
+            if (OpenClipboard(hwnd)) {
+                bool copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+                CloseClipboard();
+                if (copied) return true;
+            }
+        }
+        GlobalFree(memory);
+        return false;
+    }
+
+    static LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM wp, LPARAM lp)
+    {
+        if (msg == WM_NCCREATE) {
+            auto *self = static_cast<Window *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->hwnd = window;
+        }
+        auto *self = reinterpret_cast<Window *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(window, msg, wp, lp);
+        switch (msg) {
+        case WM_COMMAND:
+            if (LOWORD(wp) == Server && HIWORD(wp) == EN_CHANGE)
+                EnableWindow(self->item(Toggle), !self->text(Server).empty() && !self->startup.valid());
+            if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == Toggle && IsWindowEnabled(self->item(Toggle)))
+                self->toggle();
+            if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == Copy && self->relay) {
+                SetWindowTextW(self->item(Copy), self->copyCommand() ? L"已复制" : L"复制失败");
+                SetTimer(window, CopyTimer, 1500, nullptr);
+            }
+            return 0;
+        case DM_GETDEFID:
+            return MAKELONG(Toggle, DC_HASDEFID);
+        case WM_TIMER:
+            if (wp == StartupTimer) self->pollStartup();
+            if (wp == CopyTimer) {
+                KillTimer(window, CopyTimer);
+                SetWindowTextW(self->item(Copy), L"复制(&C)");
+            }
+            return 0;
+        case WM_DPICHANGED:
+            self->layout(HIWORD(wp), reinterpret_cast<const RECT *>(lp));
+            return 0;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+        case WM_NCDESTROY:
+            self->hwnd = nullptr;
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            break;
+        }
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+};
+
+} // namespace l4d

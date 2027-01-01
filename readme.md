@@ -1,8 +1,14 @@
 # <img src="img/macos-icon.png" width="48" height="48" align="absmiddle" alt=""> L4D2 IPv6 联机助手
 
-这是 [ll2594/L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper) 的 macOS 和 FreeBSD 移植版。游戏只需连接本地 IPv4 端口，助手通过 UDP 把数据转发到 IPv6 服务器，再把回复送回游戏。
+这是基于 [ll2594/L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper) 开发的 Windows、macOS 和 FreeBSD 版本。游戏只需连接本地 IPv4 端口，助手通过 UDP 把数据转发到 IPv6 服务器，再把回复送回游戏。
 
-macOS（Apple Silicon）使用 AppKit，FreeBSD 使用 Qt 6 Widgets。两个平台都通过了原生编译、双向 UDP 回环和界面测试。FreeBSD 15.1 amd64 上还使用 Qt 6.11.3 在独立的 KWin Wayland 虚拟显示中验证了窗口启动和绘制。尚未进行游戏内联机测试。
+| 平台 | 界面 | 已验证环境 |
+| --- | --- | --- |
+| Windows | Win32 系统控件，无需 Qt | Windows 11 x64，Debug 和 Release，非交互会话 |
+| macOS | AppKit | Apple Silicon |
+| FreeBSD | Qt 6 Widgets | FreeBSD 15.1 amd64，Qt 6.11.3，KWin Wayland 虚拟显示 |
+
+三个平台均通过了原生编译、双向 UDP 回环和界面自动化测试。尚未进行游戏内联机测试。
 
 ## 联机
 
@@ -21,7 +27,20 @@ macOS（Apple Silicon）使用 AppKit，FreeBSD 使用 Qt 6 Widgets。两个平�
 
 ## 从源码构建
 
-在这份移植版源码的根目录运行命令。macOS 和 FreeBSD 共用 C++17 转发代码。保留的旧版 Qt 5 工程只在其他平台构建。
+在源码根目录运行以下命令。Windows 使用 Winsock，macOS 和 FreeBSD 共用另一套 C++17 转发实现。
+
+### Windows（x64）
+
+将 CMake、Ninja 和 [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases) 的 x64 UCRT 工具加入当前 PowerShell 会话的 `PATH`，然后运行以下命令。玩家只需运行生成的 `L4D2Helper.exe`。
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=clang++.exe" "-DCMAKE_RC_COMPILER=windres.exe"
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+.\build\native\L4D2Helper.exe
+```
+
+如需调试，使用单独的构建目录，配置时将 `Release` 改为 `Debug`。原项目的 Qt 5 源码仍保留，可在安装了相应依赖的环境中用 `-DL4D2_LEGACY_QT5=ON` 单独构建。
 
 ### macOS（仅 Apple Silicon）
 
@@ -52,13 +71,13 @@ cmake --build build --parallel
 cmake --install build --prefix "$HOME/.local"
 ```
 
-### 测试
+### macOS 和 FreeBSD 测试
 
 ```sh
 (cd build && ctest --output-on-failure)
 ```
 
-测试会临时占用 `127.0.0.1:33233`，FreeBSD 界面测试还会用到 `33234`。请先停止正在运行的转发。测试需要 IPv4 和 IPv6 回环，macOS 的界面测试还需要已登录的桌面会话。使用 `-DBUILD_TESTING=OFF` 可以只构建应用和命令行工具。
+各平台的测试会临时占用 `127.0.0.1:33233`，Windows 和 FreeBSD 界面测试还会用到 `33234`。请先停止正在运行的转发。测试需要 IPv4 和 IPv6 回环，macOS 的界面测试还需要已登录的桌面会话。使用 `-DBUILD_TESTING=OFF` 可以只构建应用和命令行工具。
 
 ## 服主工具
 
@@ -74,7 +93,9 @@ cmake --install build --prefix "$HOME/.local"
 
 The status line shows the server name and port by default. Double-click the name to reveal the current IPv6 address and double-click again to hide it. Each new session starts with the address hidden. If you enter an IPv6 literal, it remains visible in the input field.
 
-This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. Enter a hostname or IPv6 literal, set the server port (default `50721`), then start forwarding and copy the command into the game console. With the default settings, use `connect 127.0.0.1:33233`. Keep the helper running while playing. Build with CMake and Apple’s Command Line Tools on macOS (Apple Silicon only), or CMake and Qt 6 Widgets on FreeBSD. See the platform commands above.
+This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. Enter a hostname or IPv6 literal, set the server port (default `50721`), then start forwarding and copy the command into the game console. With the default settings, use `connect 127.0.0.1:33233`. Keep the helper running while playing.
+
+The Windows client uses native Win32 controls and Winsock. It runs without Qt. The macOS client uses AppKit on Apple Silicon, and the FreeBSD client uses Qt 6 Widgets. See the CMake commands above for each platform.
 
 ## 致谢
 

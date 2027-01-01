@@ -6,7 +6,12 @@ endif()
 
 project(ipv6fowarder LANGUAGES CXX)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+if(WIN32)
+    option(L4D2_LEGACY_QT5 "Build the original Qt 5 Windows client instead of Win32" OFF)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD"
+   OR (WIN32 AND NOT L4D2_LEGACY_QT5))
     set(CMAKE_CXX_STANDARD 17)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     include(CTest)
