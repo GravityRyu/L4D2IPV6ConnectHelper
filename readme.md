@@ -1,4 +1,4 @@
-# L4D2 IPv6 联机助手
+# <img src="native/icons/128/l4d2-helper.png" width="48" height="48" align="absmiddle" alt=""> L4D2 IPv6 联机助手
 
 这是 [ll2594/L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper) 的 macOS 和 FreeBSD 移植版。游戏只需连接本地 IPv4 端口，助手通过 UDP 把数据转发到 IPv6 服务器，再把回复送回游戏。
 

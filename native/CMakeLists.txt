@@ -23,10 +23,12 @@ if(APPLE)
     target_compile_options(appkit_ui PUBLIC -fobjc-arc)
     target_link_libraries(appkit_ui PUBLIC relay "-framework Cocoa")
 
-    add_executable(L4D2Helper MACOSX_BUNDLE macos/main.mm)
+    set_source_files_properties(icons/L4D2Helper.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    add_executable(L4D2Helper MACOSX_BUNDLE macos/main.mm icons/L4D2Helper.icns)
     target_link_libraries(L4D2Helper PRIVATE appkit_ui)
     set_target_properties(L4D2Helper PROPERTIES
         MACOSX_BUNDLE_GUI_IDENTIFIER moe.cyanreco.L4D2Helper
+        MACOSX_BUNDLE_ICON_FILE L4D2Helper.icns
         MACOSX_BUNDLE_BUNDLE_NAME "L4D2 IPv6 联机助手"
         MACOSX_BUNDLE_BUNDLE_VERSION 1.0.0
         MACOSX_BUNDLE_SHORT_VERSION_STRING 1.0.0)
@@ -38,14 +40,23 @@ if(APPLE)
     endif()
 else()
     find_package(Qt6 REQUIRED COMPONENTS Widgets)
-    add_executable(l4d2-helper freebsd/main.cpp)
-    target_link_libraries(l4d2-helper PRIVATE relay Qt6::Widgets)
+    function(add_helper_gui target source)
+        add_executable(${target} ${source})
+        target_link_libraries(${target} PRIVATE relay Qt6::Widgets)
+        qt_add_resources(${target} "${target}_icon"
+            PREFIX "/" FILES icons/256/l4d2-helper.png)
+    endfunction()
+
+    add_helper_gui(l4d2-helper freebsd/main.cpp)
     install(TARGETS l4d2-helper RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES freebsd/l4d2-helper.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    foreach(size IN ITEMS 16 22 24 32 48 64 128 256 512)
+        install(FILES icons/${size}/l4d2-helper.png
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps)
+    endforeach()
 
     if(BUILD_TESTING)
-        add_executable(gui_smoke freebsd/smoke.cpp)
-        target_link_libraries(gui_smoke PRIVATE relay Qt6::Widgets)
+        add_helper_gui(gui_smoke freebsd/smoke.cpp)
     endif()
 endif()
 

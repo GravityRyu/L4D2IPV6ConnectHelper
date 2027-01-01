@@ -1,7 +1,7 @@
 #include "Window.hpp"
 
 #include <QElapsedTimer>
-#include <QEventLoop>
+#include <QPixmap>
 #include <QThread>
 #include <iostream>
 
@@ -10,6 +10,10 @@ int main(int argc, char **argv)
     // Never replace the user's clipboard when running the test directly.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    if (QIcon(":/icons/256/l4d2-helper.png").pixmap(32).isNull()) {
+        std::cerr << "Cannot load the embedded application icon\n";
+        return 6;
+    }
     Window window;
     window.show();
     app.processEvents();
