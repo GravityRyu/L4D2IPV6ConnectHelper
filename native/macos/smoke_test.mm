@@ -1,4 +1,5 @@
 #import "AppDelegate.h"
+#include "Relay.hpp"
 #include <initializer_list>
 
 // Render only the test window's own content, without activating it on the desktop.
@@ -44,10 +45,10 @@ static NSPoint center(NSView *view) {
     return [view convertPoint:NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds)) toView:nil];
 }
 
-int main(int argc, char **argv) {
+static int test(int argc, char **argv, NSString *suite, NSUserDefaults *defaults) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        AppDelegate *app = [AppDelegate new];
+        AppDelegate *app = [[AppDelegate alloc] initWithDefaults:defaults];
         NSTextField *server = [app valueForKey:@"server"];
         NSTextField *localPort = [app valueForKey:@"localPort"];
         NSTextField *remotePort = [app valueForKey:@"remotePort"];
@@ -59,46 +60,77 @@ int main(int argc, char **argv) {
         NSTextField *status = [app valueForKey:@"status"];
         NSTextField *endpoint = [app valueForKey:@"endpoint"];
         NSImageView *indicator = [app valueForKey:@"indicator"];
-        if (![local4.titleOfSelectedItem isEqual:@"127.0.0.1"] ||
+        auto failure = [&](int code, NSString *step) {
+            NSLog(@"Smoke test %d (%@): status=%@, local=%@, remote=%@, toggle=%d, copy=%d",
+                  code, step, status.stringValue, localPort.stringValue, remotePort.stringValue,
+                  toggle.enabled, copy.enabled);
+            return code;
+        };
+        NSString *preferred = @(l4d::preferredIPv4().c_str());
+        if (![local4.titleOfSelectedItem isEqual:preferred] || server.stringValue.length ||
             ![local6.titleOfSelectedItem isEqual:@"自动"] ||
             localPort.intValue != 33233 || remotePort.intValue != 50721 || copy.enabled)
-            return 1;
+            return failure(1, @"initial values");
+        [local4 selectItemWithTitle:@"127.0.0.1"];
+        if (![local4.titleOfSelectedItem isEqual:@"127.0.0.1"]) return failure(8, @"loopback selection");
         if (argc > 1) snapshot(app.window.contentView, @(argv[1]));
+
+        auto restored = [&](NSString *host, int remote, int local) {
+            NSUserDefaults *fresh = [[NSUserDefaults alloc] initWithSuiteName:suite];
+            AppDelegate *next = [[AppDelegate alloc] initWithDefaults:fresh];
+            return [[[next valueForKey:@"server"] stringValue] isEqual:host] &&
+                   [[next valueForKey:@"remotePort"] intValue] == remote &&
+                   [[next valueForKey:@"localPort"] intValue] == local &&
+                   [[[next valueForKey:@"local4"] titleOfSelectedItem] isEqual:preferred];
+        };
+        server.stringValue = @" localhost ";
+        // Match typed digits. AppKit's intValue setter may insert locale-specific grouping.
+        localPort.stringValue = @"43234";
+        remotePort.stringValue = @"50723";
+        click(toggle);
+        if (!copy.enabled) return failure(9, @"first start");
+        click(toggle);
+        if (!restored(@"localhost", 50723, 43234)) return failure(10, @"restore successful connection");
+        server.stringValue = @"::";
+        localPort.stringValue = @"43235";
+        remotePort.stringValue = @"50724";
+        click(toggle);
+        if (copy.enabled || !server.enabled || !restored(@"localhost", 50723, 43234))
+            return failure(11, @"retain preferences after failed start");
 
         server.stringValue = @"::1";
         localPort.stringValue = @"12abc";
         click(toggle);
         if (copy.enabled || !server.enabled || ![status.stringValue containsString:@"65535"])
-            return 2;
+            return failure(2, @"port validation");
 
-        localPort.stringValue = @"33233";
+        localPort.stringValue = @"43233";
+        remotePort.stringValue = @"50721";
         for (NSString *host in @[@" localhost ", @"localhost", @"::1", @"[::1]"]) {
             server.stringValue = host;
             click(toggle);
             NSString *hidden = [host containsString:@":"] ? @"已隐藏:50721" : @"localhost:50721";
             if (!copy.enabled || server.enabled ||
-                ![command.stringValue isEqual:@"connect 127.0.0.1:33233"] ||
+                ![command.stringValue isEqual:@"connect 127.0.0.1:43233"] ||
                 ![status.stringValue isEqual:@"转发中"] || endpoint.hidden || endpoint.selectable ||
                 ![endpoint.stringValue isEqual:hidden] || [endpoint.toolTip containsString:@"::1"] ||
-                ![endpoint.accessibilityValue isEqual:hidden]) {
-                NSLog(@"Relay failed: %@", status.stringValue);
-                return 3;
-            }
+                ![endpoint.accessibilityValue isEqual:hidden])
+                return failure(3, @"active command and hidden endpoint");
             if ([host isEqual:@"localhost"] && argc > 2) snapshot(app.window.contentView, @(argv[2]));
 
             NSPoint target = center(endpoint);
             mouseClick(app.window, target, 1);
-            if (![endpoint.stringValue isEqual:hidden]) return 5;
+            if (![endpoint.stringValue isEqual:hidden]) return failure(5, @"single click");
             for (NSPoint other : {center(status), center(indicator), NSMakePoint(target.x + 120, target.y)}) {
                 mouseClick(app.window, other, 2);
-                if (![endpoint.stringValue isEqual:hidden]) return 5;
+                if (![endpoint.stringValue isEqual:hidden]) return failure(5, @"outside click");
             }
             mouseClick(app.window, target, 2);
-            if (![endpoint.stringValue isEqual:@"[::1]:50721"]) return 6;
+            if (![endpoint.stringValue isEqual:@"[::1]:50721"]) return failure(6, @"reveal address");
             if ([host isEqual:@"localhost"] && argc > 3) snapshot(app.window.contentView, @(argv[3]));
             mouseClick(app.window, center(endpoint), 2);
             if (![endpoint.stringValue isEqual:hidden] || ![endpoint.accessibilityValue isEqual:hidden])
-                return 7;
+                return failure(7, @"hide address");
 
             // Stop while revealed. Neither a stray click nor a restart may restore it.
             mouseClick(app.window, center(endpoint), 2);
@@ -106,8 +138,29 @@ int main(int argc, char **argv) {
             mouseClick(app.window, target, 2);
             if (copy.enabled || !server.enabled || command.stringValue.length ||
                 !endpoint.hidden || endpoint.stringValue.length || endpoint.toolTip)
-                return 4;
+                return failure(4, @"clear endpoint on stop");
+            NSMutableDictionary *expected = [@{@"remotePort": @50721, @"localPort": @43233} mutableCopy];
+            if (![host containsString:@":"]) expected[@"serverDomain"] = @"localhost";
+            if (![[defaults persistentDomainForName:suite] isEqual:expected])
+                return failure(12, @"saved preferences privacy");
         }
+        if (!restored(@"", 50721, 43233)) return failure(13, @"restore after literal");
+        [defaults setObject:@"[::1]" forKey:@"serverDomain"];
+        [defaults setInteger:65536 forKey:@"remotePort"];
+        [defaults setObject:@"12abc" forKey:@"localPort"];
+        if (!restored(@"", 50721, 33233)) return failure(14, @"invalid preferences fallback");
     }
     return 0;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        NSString *suite = [@"moe.cyanreco.L4D2Helper.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
+        NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        @try {
+            return test(argc, argv, suite, defaults);
+        } @finally {
+            [defaults removePersistentDomainForName:suite];
+        }
+    }
 }

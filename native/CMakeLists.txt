@@ -34,7 +34,7 @@ if(WIN32)
     function(configure_win32_ui target)
         target_sources(${target} PRIVATE windows/app.rc)
         target_include_directories(${target} PRIVATE windows)
-        target_link_libraries(${target} PRIVATE relay comctl32 user32 gdi32)
+        target_link_libraries(${target} PRIVATE relay comctl32 user32 gdi32 advapi32)
         if(MSVC)
             # app.rc embeds the complete manifest at resource ID 1.
             target_link_options(${target} PRIVATE /MANIFEST:NO)

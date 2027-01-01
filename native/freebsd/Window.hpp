@@ -13,6 +13,8 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QSpinBox>
 #include <QThreadPool>
 #include <QTimer>
@@ -21,6 +23,7 @@
 #include <memory>
 
 class Window final : public QWidget {
+    QSettings settings{"cyanreco", "L4D2Helper"};
     QLineEdit *server = new QLineEdit;
     QSpinBox *remotePort = new QSpinBox;
     QComboBox *local4 = new QComboBox;
@@ -49,6 +52,33 @@ class Window final : public QWidget {
             if (field->findData(address) == -1)
                 field->addItem(address, address);
         }
+    }
+
+    static QString domain(const QString &value)
+    {
+        // Only a hostname may persist, never a literal or the result of a DNS lookup.
+        static const QRegularExpression host(
+            R"(\A(?![0-9.]+\z)[\p{L}\p{N}_-]{1,63}(?:\.[\p{L}\p{N}_-]{1,63})*\.?\z)");
+        return value.size() <= 254 && host.match(value).hasMatch() ? value : QString();
+    }
+
+    int savedPort(const QString &key, int fallback) const
+    {
+        const QString text = settings.value(key).toString();
+        const int n = text.toInt();
+        return n > 0 && n <= 65535 && QString::number(n) == text ? n : fallback;
+    }
+
+    void saveConnection()
+    {
+        const QString host = domain(server->text().trimmed());
+        if (host.isEmpty())
+            settings.remove("serverDomain");
+        else
+            settings.setValue("serverDomain", host);
+        settings.setValue("remotePort", remotePort->value());
+        settings.setValue("localPort", localPort->value());
+        settings.sync();
     }
 
     void updateActions()
@@ -140,6 +170,7 @@ class Window final : public QWidget {
                     command->setText(QString::fromStdString(relay->command()));
                     status->setText("转发中");
                     showAddress(false);
+                    saveConnection();
                 } else {
                     status->setText(error);
                     setEditing(true);
@@ -154,6 +185,9 @@ public:
     {
         setWindowTitle("L4D2 IPv6 联机助手");
         server->setObjectName("server");
+        remotePort->setObjectName("remotePort");
+        local4->setObjectName("local4");
+        local6->setObjectName("local6");
         localPort->setObjectName("localPort");
         command->setObjectName("command");
         copy->setObjectName("copy");
@@ -164,9 +198,14 @@ public:
         server->setClearButtonEnabled(true);
         for (auto *port : {remotePort, localPort})
             port->setRange(1, 65535);
-        remotePort->setValue(l4d::defaultRemotePort);
-        localPort->setValue(l4d::defaultLocalPort);
-        local4->addItem("127.0.0.1", "127.0.0.1");
+        settings.setFallbacksEnabled(false);
+        server->setText(domain(settings.value("serverDomain").toString()));
+        remotePort->setValue(savedPort("remotePort", l4d::defaultRemotePort));
+        localPort->setValue(savedPort("localPort", l4d::defaultLocalPort));
+        const QString preferred = QString::fromStdString(l4d::preferredIPv4());
+        local4->addItem(preferred, preferred);
+        if (preferred != "127.0.0.1")
+            local4->addItem("127.0.0.1", "127.0.0.1");
         local6->addItem("自动", QString());
         addAddresses(local4, AF_INET);
         addAddresses(local6, AF_INET6);

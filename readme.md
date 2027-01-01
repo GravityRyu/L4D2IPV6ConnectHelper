@@ -15,15 +15,19 @@
 ![macOS 联机助手窗口](img/macos.png)
 
 1. 在运行游戏的电脑上打开助手，填入服务器域名或 IPv6 地址。支持 `::1` 或 `[::1]` 这样的地址格式，端口单独填写。
-2. 把远程端口改为服务器提供的 UDP 端口。初始值沿用上游的 `50721`。通常可以保留本地 IPv4 `127.0.0.1`、本地端口 `33233` 和本地 IPv6「自动」。
-3. 点击「启动转发」。看到「转发中」后点击「复制」，将指令粘贴到游戏开发者控制台运行。默认指令为 `connect 127.0.0.1:33233`。
+2. 把远程端口改为服务器提供的 UDP 端口。首次使用时，远程端口为 `50721`，本地端口为 `33233`，本地 IPv6 为「自动」。助手会按系统路由选中当前联网网卡的 IPv4 地址。
+3. 点击「启动转发」。看到「转发中」后点击「复制」，将指令粘贴到游戏开发者控制台运行。例如，本机 IPv4 为 `192.168.1.20` 时，指令为 `connect 192.168.1.20:33233`。请使用自己窗口里的指令。
 4. 游戏期间保持助手运行。要更换服务器或端口，先点击「停止转发」。
+
+每次成功启动转发后，助手会在当前用户的本机设置里记住域名、远程端口和本地端口，下次打开自动填入。启动失败不会覆盖上次的设置。直接使用 IPv6 地址启动时只记住端口，并清除上次保存的域名。助手不保存解析出的 IP 地址或手动选择的网卡。
 
 底部「转发中」默认只显示域名和端口。双击域名可查看当前转发使用的 IPv6 地址，再双击一次就会隐藏。每次启动转发都会恢复隐藏状态。直接输入 IPv6 时，底部会显示「已隐藏」，上方输入框仍会保留原地址。
 
 「转发中」表示本地转发器已经启动。实际联机还需要本机能通过 IPv6 访问服务器，并且服务端能在指定端口接收 UDP。如果域名只有 IPv4 记录，请向服主索取 IPv6 地址。若本地端口被占用，改用其他空闲端口并重新复制指令。
 
-每个实例按最近发包的游戏客户端回传数据。默认只监听本机回环地址。若手动选择局域网 IPv4，网络中的其他设备也可能向该地址发包。本地 IPv6 源端口由系统分配。
+每次打开助手都会重新选择本地 IPv4。使用 VPN 或多张网卡时可以手动切换。找不到可用的出口地址时会回退到 `127.0.0.1`，也可以手动选它来限制为仅本机访问。若游戏连接回环地址超时，请改选实际联网的网卡并重新复制指令。
+
+监听网卡地址时，网络中的其他设备也可能向该端口发包。每个实例按最近发包的游戏客户端回传数据。本地 IPv6 源端口由系统分配。
 
 ## 从源码构建
 
@@ -77,7 +81,7 @@ cmake --install build --prefix "$HOME/.local"
 (cd build && ctest --output-on-failure)
 ```
 
-各平台的测试会临时占用 `127.0.0.1:33233`，Windows 和 FreeBSD 界面测试还会用到 `33234`。请先停止正在运行的转发。测试需要 IPv4 和 IPv6 回环，macOS 的界面测试还需要已登录的桌面会话。使用 `-DBUILD_TESTING=OFF` 可以只构建应用和命令行工具。
+转发测试会临时占用 `127.0.0.1:33233`，Windows 界面测试还会用到 `33234`，macOS 和 FreeBSD 界面测试使用 `43233` 至 `43235`。请先确认这些回环端口空闲。测试需要 IPv4 和 IPv6 回环，macOS 的界面测试还需要已登录的桌面会话。使用 `-DBUILD_TESTING=OFF` 可以只构建应用和命令行工具。
 
 ## 服主工具
 
@@ -93,7 +97,9 @@ cmake --install build --prefix "$HOME/.local"
 
 The status line shows the server name and port by default. Double-click the name to reveal the current IPv6 address and double-click again to hide it. Each new session starts with the address hidden. If you enter an IPv6 literal, it remains visible in the input field.
 
-This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. Enter a hostname or IPv6 literal, set the server port (default `50721`), then start forwarding and copy the command into the game console. With the default settings, use `connect 127.0.0.1:33233`. Keep the helper running while playing.
+This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. At startup, the helper selects the IPv4 address used by the system route. You can select `127.0.0.1` manually for local-only access. Enter the server name and UDP port, start forwarding, and copy the generated command into the game console. Keep the helper running while playing.
+
+The first launch uses local port `33233` and remote port `50721`. Each successful start saves the hostname and both ports for the next launch. Using an IPv6 literal clears the saved hostname and keeps only the ports.
 
 The Windows client uses native Win32 controls and Winsock. It runs without Qt. The macOS client uses AppKit on Apple Silicon, and the FreeBSD client uses Qt 6 Widgets. See the CMake commands above for each platform.
 

@@ -33,8 +33,10 @@ static NSMenu *makeMenu() {
 static NSPopUpButton *addressPicker(int family, NSString *initialAddress) {
     NSPopUpButton *picker = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     [picker addItemWithTitle:initialAddress];
+    if (family == AF_INET && ![initialAddress isEqual:@"127.0.0.1"])
+        [picker addItemWithTitle:@"127.0.0.1"];
     for (const auto &addr : l4d::localAddresses(family)) {
-        if (addr != initialAddress.UTF8String)
+        if (![picker itemWithTitle:@(addr.c_str())])
             [picker addItemWithTitle:@(addr.c_str())];
     }
     [picker selectItemAtIndex:0];
@@ -51,12 +53,27 @@ static NSString *trimmed(NSTextField *field) {
             NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
-static int port(NSTextField *field) {
-    NSString *value = trimmed(field);
+static int parsePort(NSString *value) {
     NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet;
     if ([value rangeOfCharacterFromSet:invalid].location != NSNotFound || value.integerValue > 65535)
         return 0;
     return (int)value.integerValue;
+}
+
+static int port(NSTextField *field) {
+    return parsePort(trimmed(field));
+}
+
+static NSString *savedPort(id value, int fallback) {
+    int n = [value isKindOfClass:NSNumber.class] ? parsePort([value stringValue]) : 0;
+    return @(n ? n : fallback).stringValue;
+}
+
+// Only a hostname may persist, never a literal or the result of a DNS lookup.
+static NSString *domain(id value) {
+    if (![value isKindOfClass:NSString.class] || [value length] > 254) return @"";
+    NSString *pattern = @"\\A(?![0-9.]+\\z)[\\p{L}\\p{N}_-]{1,63}(?:\\.[\\p{L}\\p{N}_-]{1,63})*\\.?\\z";
+    return [value rangeOfString:pattern options:NSRegularExpressionSearch].location == NSNotFound ? @"" : value;
 }
 
 @interface EndpointField : NSTextField
@@ -74,6 +91,7 @@ static int port(NSTextField *field) {
 @end
 
 @implementation AppDelegate {
+    NSUserDefaults *_defaults;
     NSTextField *_server, *_remotePort, *_localPort, *_command, *_status;
     EndpointField *_endpoint;
     BOOL _revealed;
@@ -84,14 +102,19 @@ static int port(NSTextField *field) {
 }
 
 - (instancetype)init {
+    return [self initWithDefaults:NSUserDefaults.standardUserDefaults];
+}
+
+- (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
     self = [super init];
     if (!self) return nil;
 
-    _server = [NSTextField textFieldWithString:@""];
+    _defaults = defaults;
+    _server = [NSTextField textFieldWithString:domain([defaults objectForKey:@"serverDomain"])];
     _server.placeholderString = @"域名或 IPv6 地址";
-    _remotePort = [NSTextField textFieldWithString:@(l4d::defaultRemotePort).stringValue];
-    _localPort = [NSTextField textFieldWithString:@(l4d::defaultLocalPort).stringValue];
-    _local4 = addressPicker(AF_INET, @"127.0.0.1");
+    _remotePort = [NSTextField textFieldWithString:savedPort([defaults objectForKey:@"remotePort"], l4d::defaultRemotePort)];
+    _localPort = [NSTextField textFieldWithString:savedPort([defaults objectForKey:@"localPort"], l4d::defaultLocalPort)];
+    _local4 = addressPicker(AF_INET, @(l4d::preferredIPv4().c_str()));
     _local6 = addressPicker(AF_INET6, @"自动");
     _command = [NSTextField textFieldWithString:@""];
     _command.editable = NO;
@@ -202,6 +225,16 @@ static int port(NSTextField *field) {
     if (_relay) [self showAddress:!_revealed];
 }
 
+- (void)saveConnection {
+    NSString *host = domain(trimmed(_server));
+    if (host.length)
+        [_defaults setObject:host forKey:@"serverDomain"];
+    else
+        [_defaults removeObjectForKey:@"serverDomain"];
+    [_defaults setInteger:port(_remotePort) forKey:@"remotePort"];
+    [_defaults setInteger:port(_localPort) forKey:@"localPort"];
+}
+
 - (void)toggle:(id)sender {
     if (_relay) {
         _relay.reset();
@@ -250,6 +283,7 @@ static int port(NSTextField *field) {
                 self->_toggle.enabled = YES;
                 [self showStatus:@"转发中" image:NSImageNameStatusAvailable];
                 [self showAddress:NO];
+                [self saveConnection];
             });
         } catch (const std::exception &e) {
             NSString *message = @(e.what());

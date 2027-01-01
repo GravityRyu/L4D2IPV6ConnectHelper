@@ -72,6 +72,32 @@ std::vector<std::string> localAddresses(int family)
     return addresses;
 }
 
+std::string preferredIPv4()
+{
+    constexpr auto fallback = "127.0.0.1";
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return fallback;
+
+    // UDP connect to TEST-NET-1 asks the kernel for a route without sending a datagram.
+    sockaddr_in target{};
+    target.sin_len = sizeof(target);
+    target.sin_family = AF_INET;
+    target.sin_port = htons(9);
+    inet_pton(AF_INET, "192.0.2.1", &target.sin_addr);
+    sockaddr_in source{};
+    socklen_t size = sizeof(source);
+    const bool routed = connect(fd, reinterpret_cast<const sockaddr *>(&target), sizeof(target)) == 0 &&
+                        getsockname(fd, reinterpret_cast<sockaddr *>(&source), &size) == 0;
+    close(fd);
+    if (!routed) return fallback;
+
+    const auto ip = numericAddress(reinterpret_cast<const sockaddr *>(&source));
+    if (ip == "0.0.0.0" || ip.rfind("127.", 0) == 0 || ip.rfind("169.254.", 0) == 0)
+        return fallback;
+    const auto addresses = localAddresses(AF_INET);
+    return std::find(addresses.begin(), addresses.end(), ip) != addresses.end() ? ip : fallback;
+}
+
 std::string resolveIPv6(const std::string &server)
 {
     const auto address = lookup(server);

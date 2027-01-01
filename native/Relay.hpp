@@ -25,6 +25,7 @@ struct Config {
 };
 
 std::vector<std::string> localAddresses(int family);
+std::string preferredIPv4();
 std::string resolveIPv6(const std::string &server);
 
 class Relay {

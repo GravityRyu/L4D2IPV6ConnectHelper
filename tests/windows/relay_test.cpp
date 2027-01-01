@@ -68,6 +68,13 @@ void test()
     const auto addresses = l4d::localAddresses(AF_INET);
     check(std::find(addresses.begin(), addresses.end(), "127.0.0.1") != addresses.end(),
           "IPv4 loopback address missing");
+    const auto preferred = l4d::preferredIPv4();
+    std::cout << "Preferred IPv4: " << preferred << '\n';
+    check(std::find(addresses.begin(), addresses.end(), preferred) != addresses.end(),
+          "Preferred IPv4 is not a local interface address");
+    check(preferred == "127.0.0.1" || (preferred != "0.0.0.0" &&
+          preferred.rfind("127.", 0) != 0 && preferred.rfind("169.254.", 0) != 0),
+          "Invalid preferred IPv4");
 
     l4d::Config config;
     check(config.localPort == 33233 && config.remotePort == 50721, "Wrong default ports");

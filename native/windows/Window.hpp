@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cwchar>
 #include <future>
 
 namespace l4d {
@@ -16,6 +17,8 @@ class Window {
 public:
     static constexpr auto title = L"L4D2 IPv6 联机助手";
     enum Id { Server = 1001, RemotePort, Local4, LocalPort, Local6, Command, Copy, Status, Endpoint, Toggle };
+
+    explicit Window(const std::wstring &path = L"Software\\L4D2Helper") : settingsPath(path) {}
 
     HWND create(HINSTANCE instance)
     {
@@ -34,6 +37,7 @@ public:
                                560, 254, nullptr, nullptr, instance, this);
         if (!hwnd) return nullptr;
         createControls();
+        loadSettings();
         layout(GetDpiForWindow(hwnd), nullptr);
         return hwnd;
     }
@@ -53,6 +57,7 @@ private:
     UINT dpi = 96;
     std::unique_ptr<Relay> relay;
     std::future<std::unique_ptr<Relay>> startup;
+    const std::wstring settingsPath;
     std::wstring hiddenEndpoint, portSuffix;
     bool revealed = false;
 
@@ -82,6 +87,59 @@ private:
         auto first = value.find_first_not_of(L" \r\n\t");
         if (first == std::wstring::npos) return {};
         return value.substr(first, value.find_last_not_of(L" \r\n\t") - first + 1);
+    }
+
+    static bool isDomain(const std::wstring &host)
+    {
+        if (host.empty() || host.size() > 254 || host.front() == L'.' ||
+            host.find(L"..") != std::wstring::npos)
+            return false;
+        for (wchar_t c : host) {
+            if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                (c >= L'0' && c <= L'9') || c == L'.' || c == L'-' || c == L'_' || c >= 0xA0)
+                continue;
+            return false;
+        }
+        IN_ADDR address{};
+        return InetPtonW(AF_INET, host.c_str(), &address) != 1;
+    }
+
+    void loadSettings()
+    {
+        auto loadPort = [&](Id id, LPCWSTR name) {
+            DWORD value = 0, bytes = sizeof(value);
+            if (RegGetValueW(HKEY_CURRENT_USER, settingsPath.c_str(), name, RRF_RT_REG_DWORD,
+                             nullptr, &value, &bytes) == ERROR_SUCCESS && bytes == sizeof(value) &&
+                value > 0 && value <= 65535)
+                SetDlgItemInt(hwnd, id, value, FALSE);
+        };
+        loadPort(LocalPort, L"LocalPort");
+        loadPort(RemotePort, L"RemotePort");
+        wchar_t host[255]{};
+        DWORD bytes = sizeof(host);
+        if (RegGetValueW(HKEY_CURRENT_USER, settingsPath.c_str(), L"Server", RRF_RT_REG_SZ,
+                         nullptr, host, &bytes) == ERROR_SUCCESS &&
+            bytes == (std::wcslen(host) + 1) * sizeof(wchar_t) && isDomain(host))
+            SetWindowTextW(item(Server), host);
+    }
+
+    void saveSettings()
+    {
+        const auto host = text(Server);
+        const bool rememberHost = isDomain(host);
+        const DWORD local = port(LocalPort), remote = port(RemotePort);
+        HKEY key = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, settingsPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                            KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+            return;
+        if (rememberHost)
+            RegSetValueExW(key, L"Server", 0, REG_SZ, reinterpret_cast<const BYTE *>(host.c_str()),
+                           static_cast<DWORD>((host.size() + 1) * sizeof(wchar_t)));
+        else
+            RegDeleteValueW(key, L"Server");
+        RegSetValueExW(key, L"LocalPort", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&local), sizeof(local));
+        RegSetValueExW(key, L"RemotePort", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&remote), sizeof(remote));
+        RegCloseKey(key);
     }
 
     void createControls()
@@ -114,7 +172,12 @@ private:
                 if (entry != initial)
                     SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(entry.c_str()));
             }
-            SendMessageW(box, CB_SETCURSEL, 0, 0);
+            LRESULT index = 0;
+            if (id == Local4) {
+                const auto preferred = wide(preferredIPv4());
+                index = SendMessageW(box, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(preferred.c_str()));
+            }
+            SendMessageW(box, CB_SETCURSEL, index == CB_ERR ? 0 : index, 0);
         }
         add(Divider, L"STATIC", L"", SS_ETCHEDHORZ);
         add(CommandLabel, L"STATIC", L"游戏指令(&G)", label);
@@ -298,6 +361,7 @@ private:
         } catch (const std::exception &error) {
             return idle(wide(error.what()).c_str());
         }
+        saveSettings();
         SetWindowTextW(item(Command), wide(relay->command()).c_str());
         EnableWindow(item(Copy), TRUE);
         SetWindowTextW(item(Status), L"转发中");
