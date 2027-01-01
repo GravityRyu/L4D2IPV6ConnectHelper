@@ -1,4 +1,4 @@
-# <img src="native/icons/128/l4d2-helper.png" width="48" height="48" align="absmiddle" alt=""> L4D2 IPv6 联机助手
+# <img src="img/macos-icon.png" width="48" height="48" align="absmiddle" alt=""> L4D2 IPv6 联机助手
 
 这是 [ll2594/L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper) 的 macOS 和 FreeBSD 移植版。游戏只需连接本地 IPv4 端口，助手通过 UDP 把数据转发到 IPv6 服务器，再把回复送回游戏。
 
@@ -24,6 +24,8 @@ macOS（Apple Silicon）使用 AppKit，FreeBSD 使用 Qt 6 Widgets。两个平�
 ### macOS（仅 Apple Silicon）
 
 需要 Xcode Command Line Tools 和 CMake。装有 Homebrew 时可用 `brew install cmake` 安装 CMake。GUI 无需 Qt。
+
+使用完整的 Xcode 27 或更新版本时，构建会编译 [Icon Composer 分层图标](native/macos/L4D2Helper.icon)，支持默认、深色、透明和着色外观。仅安装命令行工具或使用旧版 Xcode 时，会使用随源码提供的 [ICNS 图标](native/icons/L4D2Helper.icns)。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_OSX_ARCHITECTURES=arm64

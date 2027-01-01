@@ -1,0 +1,74 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": ["srgb:0.995,1,1,1", "srgb:0.855,0.89,0.935,1"],
+        "orientation": {"start": {"x": 0.38, "y": 0}, "stop": {"x": 0.62, "y": 1}}
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": ["srgb:0.20,0.22,0.255,1", "srgb:0.055,0.065,0.085,1"],
+        "orientation": {"start": {"x": 0.38, "y": 0}, "stop": {"x": 0.62, "y": 1}}
+      }
+    },
+    {"appearance": "tinted", "value": "automatic"}
+  ],
+  "groups": [
+    {
+      "name": "Interlocked links",
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {"kind": "neutral", "opacity": 0.40},
+      "translucency": {"enabled": true, "value": 0.12},
+      "refractivity": {"enabled": true, "strength": 0.28, "depth": 0.18},
+      "layers": [
+        {
+          "name": "Vermilion",
+          "image-name": "Vermilion.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": ["srgb:1,0.245,0.115,1", "srgb:0.825,0.018,0.215,1"],
+                "orientation": {"start": {"x": 0.5, "y": 0.30}, "stop": {"x": 0.5, "y": 0.88}}
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": ["srgb:0.975,0.29,0.16,1", "srgb:0.785,0.045,0.235,1"],
+                "orientation": {"start": {"x": 0.5, "y": 0.30}, "stop": {"x": 0.5, "y": 0.88}}
+              }
+            },
+            {"appearance": "tinted", "value": {"solid": "srgb:0.68,0.68,0.68,1"}}
+          ]
+        },
+        {
+          "name": "Tangerine",
+          "image-name": "Tangerine.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": ["srgb:1,0.695,0.115,1", "srgb:1,0.30,0.035,1"],
+                "orientation": {"start": {"x": 0.5, "y": 0.12}, "stop": {"x": 0.5, "y": 0.70}}
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": ["srgb:1,0.645,0.145,1", "srgb:0.955,0.305,0.055,1"],
+                "orientation": {"start": {"x": 0.5, "y": 0.12}, "stop": {"x": 0.5, "y": 0.70}}
+              }
+            },
+            {"appearance": "tinted", "value": {"solid": "srgb:0.975,0.975,0.975,1"}}
+          ]
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {"squares": ["macOS"]},
+  "features": ["refractivity"]
+}
