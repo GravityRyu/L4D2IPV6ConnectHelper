@@ -5,6 +5,6 @@ Comment=通过本地 UDP 转发连接求生之路 2 的 IPv6 服务器
 Exec=l4d2-helper
 Icon=network-server
 Terminal=false
-Categories=Game;Network;
+Categories=Game;
 Keywords=Left 4 Dead 2;L4D2;IPv6;UDP;
 StartupNotify=true

@@ -2,7 +2,7 @@
 
 这是 [ll2594/L4D2IPV6ConnectHelper](https://github.com/ll2594/L4D2IPV6ConnectHelper) 的 macOS 和 FreeBSD 移植版。游戏只需连接本地 IPv4 端口，助手通过 UDP 把数据转发到 IPv6 服务器，再把回复送回游戏。
 
-macOS（Apple Silicon）使用 AppKit，已通过本机 UDP 回环和界面测试。FreeBSD 使用 Qt 6 Widgets，尚未在 FreeBSD 上编译验证。两个平台都还没有进行游戏内联机测试。
+macOS（Apple Silicon）使用 AppKit，FreeBSD 使用 Qt 6 Widgets。两个平台都通过了原生编译、双向 UDP 回环和界面测试。FreeBSD 15.1 amd64 上还使用 Qt 6.11.3 在独立的 KWin Wayland 虚拟显示中验证了窗口启动和绘制。尚未进行游戏内联机测试。
 
 ## 联机
 
