@@ -15,8 +15,14 @@ namespace l4d {
 
 class Window {
 public:
+#ifdef L4D2_DIAGNOSTICS
+    static constexpr auto title = L"L4D2 IPv6 联机助手（诊断版）";
+    static constexpr int clientHeight = 286;
+#else
     static constexpr auto title = L"L4D2 IPv6 联机助手";
-    enum Id { Server = 1001, RemotePort, Local4, LocalPort, Local6, Command, Copy, Status, Endpoint, Toggle };
+    static constexpr int clientHeight = 254;
+#endif
+    enum Id { Server = 1001, RemotePort, Local4, LocalPort, Local6, Command, Copy, Status, Endpoint, Toggle, Diagnostics };
 
     explicit Window(const std::wstring &path = L"Software\\L4D2Helper") : settingsPath(path) {}
 
@@ -34,7 +40,7 @@ public:
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
             return nullptr;
         hwnd = CreateWindowExW(0, wc.lpszClassName, title, style, CW_USEDEFAULT, CW_USEDEFAULT,
-                               560, 254, nullptr, nullptr, instance, this);
+                               560, clientHeight, nullptr, nullptr, instance, this);
         if (!hwnd) return nullptr;
         createControls();
         loadSettings();
@@ -51,7 +57,7 @@ public:
 private:
     static constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     enum { ServerLabel = 1100, RemoteLabel, Local4Label, PortLabel, Local6Label, CommandLabel, Divider };
-    enum { StartupTimer = 1, CopyTimer };
+    enum { StartupTimer = 1, CopyTimer, DiagnosticsTimer };
     HWND hwnd = nullptr, tooltip = nullptr;
     HFONT font = nullptr;
     UINT dpi = 96;
@@ -60,6 +66,26 @@ private:
     const std::wstring settingsPath;
     std::wstring hiddenEndpoint, portSuffix;
     bool revealed = false;
+
+#ifdef L4D2_DIAGNOSTICS
+    RelayStats displayed{};
+
+    void updateDiagnostics(bool initial = false)
+    {
+        const auto s = relay ? relay->stats() : RelayStats{};
+        if (!initial && s.gameIn == displayed.gameIn && s.serverOut == displayed.serverOut &&
+            s.serverIn == displayed.serverIn && s.gameOut == displayed.gameOut &&
+            s.lastError == displayed.lastError) return;
+
+        displayed = s;
+        const auto line = L"游戏发来 " + std::to_wstring(s.gameIn) +
+                          L"  发往服务器 " + std::to_wstring(s.serverOut) +
+                          L"  服务器回包 " + std::to_wstring(s.serverIn) +
+                          L"  回传游戏 " + std::to_wstring(s.gameOut) +
+                          L"  错误码 " + std::to_wstring(s.lastError);
+        SetWindowTextW(item(Diagnostics), line.c_str());
+    }
+#endif
 
     HWND item(int id) const { return GetDlgItem(hwnd, id); }
     int px(int dip) const { return MulDiv(dip, dpi, 96); }
@@ -192,6 +218,10 @@ private:
                                  0, 0, 0, 0, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         endpointTip(TTM_ADDTOOLW, L"双击显示 IPv6 地址");
         add(Toggle, L"BUTTON", L"启动转发(&T)", WS_TABSTOP | WS_DISABLED | BS_DEFPUSHBUTTON);
+#ifdef L4D2_DIAGNOSTICS
+        add(Diagnostics, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS);
+        updateDiagnostics(true);
+#endif
     }
 
     void layout(UINT newDpi, const RECT *suggested)
@@ -205,7 +235,7 @@ private:
             SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         if (old) DeleteObject(old);
 
-        RECT bounds{0, 0, px(580), px(254)};
+        RECT bounds{0, 0, px(580), px(clientHeight)};
         AdjustWindowRectExForDpi(&bounds, style, FALSE, 0, dpi);
         int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
         MONITORINFO monitor{sizeof(monitor)};
@@ -226,6 +256,9 @@ private:
         place(Divider, 20, 144, 540, 2);
         place(CommandLabel, 16, 162, 82); place(Command, 108, 162, 346);
         place(Copy, 464, 160, 96, 30);   place(Toggle, 464, 204, 96, 30);
+#ifdef L4D2_DIAGNOSTICS
+        place(Diagnostics, 20, 240, 540, 26);
+#endif
         for (Id id : {Local4, Local6}) SendMessageW(item(id), CB_SETITEMHEIGHT, -1, px(20));
         for (Id id : {Server, RemotePort, LocalPort, Command})
             SendMessageW(item(id), EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(px(5), px(5)));
@@ -304,6 +337,10 @@ private:
 
     void idle(LPCWSTR message)
     {
+#ifdef L4D2_DIAGNOSTICS
+        KillTimer(hwnd, DiagnosticsTimer);
+        updateDiagnostics();
+#endif
         ShowWindow(item(Endpoint), SW_HIDE);
         SetWindowTextW(item(Endpoint), L"");
         endpointTip(TTM_UPDATETIPTEXTW, L"");
@@ -368,6 +405,9 @@ private:
         SetWindowTextW(item(Toggle), L"停止转发(&T)");
         EnableWindow(item(Toggle), TRUE);
         showEndpoint(false);
+#ifdef L4D2_DIAGNOSTICS
+        SetTimer(hwnd, DiagnosticsTimer, 500, nullptr);
+#endif
         SetFocus(item(Copy));
     }
 
@@ -414,6 +454,9 @@ private:
             return MAKELONG(Toggle, DC_HASDEFID);
         case WM_TIMER:
             if (wp == StartupTimer) self->pollStartup();
+#ifdef L4D2_DIAGNOSTICS
+            if (wp == DiagnosticsTimer && self->relay) self->updateDiagnostics();
+#endif
             if (wp == CopyTimer) {
                 KillTimer(window, CopyTimer);
                 SetWindowTextW(self->item(Copy), L"复制(&C)");

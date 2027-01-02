@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <stdexcept>
 #include <thread>
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+#include <atomic>
+#endif
 
 namespace l4d {
 namespace {
@@ -135,6 +138,27 @@ struct Relay::State {
     std::string command;
     std::string remote;
 
+    enum Stage { GameIn, ServerOut, ServerIn, GameOut, StageCount };
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+    std::atomic<std::uint64_t> packets[StageCount]{{0}, {0}, {0}, {0}};
+    std::atomic<int> lastError{0};
+
+    void recordError(int error = WSAGetLastError())
+    {
+        if (error && error != WSAEWOULDBLOCK)
+            lastError.store(error, std::memory_order_relaxed);
+    }
+
+    void recordPacket(Stage stage, int result)
+    {
+        if (result == SOCKET_ERROR) recordError();
+        else packets[stage].fetch_add(1, std::memory_order_relaxed); // Includes zero-length datagrams.
+    }
+#else
+    static void recordError() {}
+    static void recordPacket(Stage, int) {}
+#endif
+
     ~State()
     {
         if (worker.joinable()) {
@@ -147,32 +171,50 @@ struct Relay::State {
             if (event != WSA_INVALID_EVENT) WSACloseEvent(event);
     }
 
+    bool readEvents(SOCKET fd, WSAEVENT event, WSANETWORKEVENTS &pending)
+    {
+        const int result = WSAEnumNetworkEvents(fd, event, &pending);
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+        if (result == SOCKET_ERROR) recordError();
+        else if (pending.lNetworkEvents & FD_READ) recordError(pending.iErrorCode[FD_READ_BIT]);
+#endif
+        return result != SOCKET_ERROR;
+    }
+
     void run()
     {
         sockaddr_in game{};
         char packet[65536];
         for (;;) {
             const auto ready = WSAWaitForMultipleEvents(3, events, FALSE, WSA_INFINITE, FALSE);
-            if (ready == WSA_WAIT_EVENT_0 || ready == WSA_WAIT_FAILED) return;
+            if (ready == WSA_WAIT_EVENT_0) return;
+            if (ready == WSA_WAIT_FAILED) {
+                recordError();
+                return;
+            }
 
             // Check both directions on each wake so an active client cannot starve replies.
             WSANETWORKEVENTS pending{};
-            if (WSAEnumNetworkEvents(ipv4, events[1], &pending) == SOCKET_ERROR) return;
+            if (!readEvents(ipv4, events[1], pending)) return;
             if (pending.lNetworkEvents & FD_READ) {
                 sockaddr_in sender{};
                 int length = sizeof(sender);
                 const int n = recvfrom(ipv4, packet, sizeof(packet), 0,
                                        reinterpret_cast<sockaddr *>(&sender), &length);
+                recordPacket(GameIn, n);
                 if (n >= 0) {
                     game = sender; // Reconnecting can change the game's source port.
-                    send(ipv6, packet, n, 0);
+                    recordPacket(ServerOut, send(ipv6, packet, n, 0));
                 }
             }
-            if (WSAEnumNetworkEvents(ipv6, events[2], &pending) == SOCKET_ERROR) return;
+            if (!readEvents(ipv6, events[2], pending)) return;
             if (pending.lNetworkEvents & FD_READ) {
                 const int n = recv(ipv6, packet, sizeof(packet), 0);
-                if (n >= 0 && game.sin_port)
-                    sendto(ipv4, packet, n, 0, reinterpret_cast<const sockaddr *>(&game), sizeof(game));
+                recordPacket(ServerIn, n);
+                if (n >= 0 && game.sin_port) {
+                    recordPacket(GameOut, sendto(ipv4, packet, n, 0,
+                        reinterpret_cast<const sockaddr *>(&game), sizeof(game)));
+                }
             }
         }
     }
@@ -233,5 +275,16 @@ Relay::~Relay() = default;
 
 std::string Relay::command() const { return state->command; }
 std::string Relay::remoteAddress() const { return state->remote; }
+
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+RelayStats Relay::stats() const
+{
+    return {state->packets[State::GameIn].load(std::memory_order_relaxed),
+            state->packets[State::ServerOut].load(std::memory_order_relaxed),
+            state->packets[State::ServerIn].load(std::memory_order_relaxed),
+            state->packets[State::GameOut].load(std::memory_order_relaxed),
+            state->lastError.load(std::memory_order_relaxed)};
+}
+#endif
 
 } // namespace l4d

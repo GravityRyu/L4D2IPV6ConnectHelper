@@ -46,6 +46,19 @@ ctest --test-dir build --output-on-failure
 
 如需调试，使用单独的构建目录，配置时将 `Release` 改为 `Debug`。原项目的 Qt 5 源码仍保留，可在安装了相应依赖的环境中用 `-DL4D2_LEGACY_QT5=ON` 单独构建。
 
+#### 排查游戏连接超时
+
+Windows 构建时可在第一条 CMake 命令中加入 `-DL4D2_DIAGNOSTICS=ON`。诊断版在窗口底部显示本次转发的四个 UDP 包计数和最近一次 Winsock 错误码。统计不记录包内容，停止转发后清零。
+
+在游戏中执行窗口里的 `connect` 指令，等一次连接尝试结束，再对照计数。
+
+| 观察结果 | 下一步 |
+| --- | --- |
+| 助手收到的 IPv4 包一直为零 | 核对游戏指令中的地址和端口。如果使用 `127.0.0.1`，改选联网网卡的 IPv4，重新启动转发并复制新指令。 |
+| 已发往服务器，但没有 IPv6 回包 | 核对服务器域名、远程 UDP 端口和 IPv6 连通性。发送成功只说明本机接受了数据。 |
+| 已收到服务器回包，但回传游戏的计数一直为零 | 在停止转发前记下错误码。 |
+| 四项都在增长 | 双向转发已有流量。若仍无法进服，请结合游戏控制台提示继续排查。 |
+
 ### macOS（仅 Apple Silicon）
 
 需要 Xcode Command Line Tools 和 CMake。装有 Homebrew 时可用 `brew install cmake` 安装 CMake。GUI 无需 Qt。

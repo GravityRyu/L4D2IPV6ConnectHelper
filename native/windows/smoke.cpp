@@ -1,6 +1,56 @@
 #include "Window.hpp"
 
+#include <cstring>
 #include <iostream>
+#include <stdexcept>
+#include <type_traits>
+
+namespace {
+
+void require(bool ok, const char *message)
+{
+    if (!ok) throw std::runtime_error(message);
+}
+
+struct Udp {
+    SOCKET fd;
+    explicit Udp(int family) : fd(socket(family, SOCK_DGRAM, IPPROTO_UDP))
+    {
+        require(fd != INVALID_SOCKET, "Cannot create test socket");
+    }
+    ~Udp() { closesocket(fd); }
+    Udp(const Udp &) = delete;
+    Udp &operator=(const Udp &) = delete;
+
+    template<class Address>
+    void bindEphemeral(Address &address)
+    {
+        auto *sa = reinterpret_cast<sockaddr *>(&address);
+        int size = sizeof(address);
+        require(bind(fd, sa, size) == 0 && getsockname(fd, sa, &size) == 0, "Cannot bind local test port");
+    }
+};
+
+template<class Address, class Peer, int N>
+void transfer(SOCKET from, const Address &target, SOCKET to, Peer &sender, const char (&bytes)[N])
+{
+    const DWORD timeout = 2000;
+    require(setsockopt(to, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout),
+                       sizeof(timeout)) == 0, "Cannot set test receive timeout");
+    require(sendto(from, bytes, N, 0, reinterpret_cast<const sockaddr *>(&target), sizeof(target)) == N,
+            "Cannot send test datagram");
+    char data[N];
+    int size = sizeof(sender);
+    int received = recvfrom(to, data, N, 0, reinterpret_cast<sockaddr *>(&sender), &size);
+    if (received == SOCKET_ERROR) {
+        const int error = WSAGetLastError();
+        std::cerr << (std::is_same_v<Peer, sockaddr_in6> ? "IPv6 server" : "IPv4 game")
+                  << (error == WSAETIMEDOUT ? " timed out" : " receive failed") << " (Winsock " << error << ")\n";
+    }
+    require(received == N && std::memcmp(bytes, data, N) == 0, "Missing or damaged UDP datagram");
+}
+
+} // namespace
 
 struct TestSettings {
     const std::wstring path = L"Software\\L4D2Helper-Smoke-" + std::to_wstring(GetCurrentProcessId()) +
@@ -54,10 +104,9 @@ int main()
                field(other, Window::Local4) == initial4 && field(other, Window::Local6) == L"自动" &&
                bool(IsWindowEnabled(GetDlgItem(other, Window::Toggle))) == (*host != 0);
     };
-    auto toggle = [&] {
-        SendMessageW(item(Window::Toggle), BM_CLICK, 0, 0);
-        auto deadline = GetTickCount64() + 4000;
-        while (!IsWindowEnabled(item(Window::Toggle)) && GetTickCount64() < deadline) {
+    auto waitFor = [](auto ready, DWORD timeout) {
+        const auto deadline = GetTickCount64() + timeout;
+        while (!ready() && GetTickCount64() < deadline) {
             MSG message{};
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&message);
@@ -65,7 +114,11 @@ int main()
             }
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
         }
-        return IsWindowEnabled(item(Window::Toggle));
+        return ready();
+    };
+    auto toggle = [&] {
+        SendMessageW(item(Window::Toggle), BM_CLICK, 0, 0);
+        return waitFor([&] { return IsWindowEnabled(item(Window::Toggle)); }, 4000);
     };
     HWND endpoint = item(Window::Endpoint);
     auto click = [&] { SendMessageW(endpoint, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(2, 2)); };
@@ -75,6 +128,15 @@ int main()
         text(Window::Local4) != initial4 || text(Window::Local6) != L"自动" ||
         text(Window::LocalPort) != L"33233" || text(Window::RemotePort) != L"50721")
         return 2;
+#ifdef L4D2_DIAGNOSTICS
+    const auto zeroStats = L"游戏发来 0  发往服务器 0  服务器回包 0  回传游戏 0  错误码 0";
+    if (text(Window::Diagnostics) != zeroStats) return 23;
+    auto waitForStats = [&](LPCWSTR expected) {
+        return waitFor([&] { return text(Window::Diagnostics) == expected; }, 1800);
+    };
+#else
+    if (item(Window::Diagnostics)) return 23;
+#endif
 
     SendMessageW(item(Window::Local4), CB_SELECTSTRING, -1, reinterpret_cast<LPARAM>(L"127.0.0.1"));
     if (text(Window::Local4) != L"127.0.0.1") return 17;
@@ -135,6 +197,57 @@ int main()
     RegSetValueExW(settings.key, L"LocalPort", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&invalid), sizeof(invalid));
     RegSetValueExW(settings.key, L"RemotePort", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&zero), sizeof(zero));
     if (!restored(L"", 33233, 50721)) return 21;
+
+    auto roundTrip = [&](const std::wstring &ip) {
+        Udp server(AF_INET6), game(AF_INET);
+        sockaddr_in6 remote{};
+        remote.sin6_family = AF_INET6;
+        remote.sin6_addr = in6addr_loopback;
+        server.bindEphemeral(remote);
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        require(InetPtonW(AF_INET, ip.c_str(), &local.sin_addr) == 1, "Invalid IPv4 selection");
+        Udp(AF_INET).bindEphemeral(local); // Release the assigned port before clicking Start.
+        const auto portText = std::to_wstring(ntohs(local.sin_port));
+        HWND box = item(Window::Local4);
+        auto index = SendMessageW(box, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(ip.c_str()));
+        require(index != CB_ERR && SendMessageW(box, CB_SETCURSEL, index, 0) == index, "Cannot select IPv4");
+        SetWindowTextW(item(Window::Server), L"::1");
+        SetWindowTextW(item(Window::RemotePort), std::to_wstring(ntohs(remote.sin6_port)).c_str());
+        SetWindowTextW(item(Window::LocalPort), portText.c_str());
+        require(toggle() && text(Window::Command) == L"connect " + ip + L":" + portText, "Incorrect game command");
+#ifdef L4D2_DIAGNOSTICS
+        require(text(Window::Diagnostics) == zeroStats, "Counters not reset on start");
+#endif
+
+        const char request[23] = "game\0request", reply[56] = "server\0reply";
+        sockaddr_in6 peer{};
+        transfer(game.fd, local, server.fd, peer, request);
+        require(IN6_IS_ADDR_LOOPBACK(&peer.sin6_addr) && peer.sin6_port, "Wrong IPv6 sender");
+#ifdef L4D2_DIAGNOSTICS
+        require(waitForStats(L"游戏发来 1  发往服务器 1  服务器回包 0  回传游戏 0  错误码 0"),
+                "Incorrect outbound counters");
+#endif
+        sockaddr_in source{};
+        transfer(server.fd, peer, game.fd, source, reply);
+        require(source.sin_addr.s_addr == local.sin_addr.s_addr && source.sin_port == local.sin_port,
+                "Wrong IPv4 reply address or port");
+#ifdef L4D2_DIAGNOSTICS
+        require(waitForStats(L"游戏发来 1  发往服务器 1  服务器回包 1  回传游戏 1  错误码 0"),
+                "Incorrect reply counters");
+#endif
+        require(toggle() && text(Window::Command).empty(), "Cannot stop forwarding");
+#ifdef L4D2_DIAGNOSTICS
+        require(text(Window::Diagnostics) == zeroStats, "Counters not reset on stop");
+#endif
+    };
+    try {
+        roundTrip(L"127.0.0.1");
+        if (initial4 != L"127.0.0.1") roundTrip(initial4);
+    } catch (const std::exception &error) {
+        std::cerr << "Win32 relay test: " << error.what() << '\n';
+        return 22;
+    }
     std::cout << "Win32 window tests passed\n";
     return 0;
 }

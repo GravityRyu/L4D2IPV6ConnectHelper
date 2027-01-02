@@ -10,6 +10,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+#include <cstdint>
+#endif
 
 namespace l4d {
 
@@ -28,6 +31,13 @@ std::vector<std::string> localAddresses(int family);
 std::string preferredIPv4();
 std::string resolveIPv6(const std::string &server);
 
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+struct RelayStats {
+    std::uint64_t gameIn, serverOut, serverIn, gameOut;
+    int lastError;
+};
+#endif
+
 class Relay {
 public:
     explicit Relay(const Config &config);
@@ -35,6 +45,9 @@ public:
 
     std::string command() const;
     std::string remoteAddress() const;
+#if defined(_WIN32) && defined(L4D2_DIAGNOSTICS)
+    RelayStats stats() const;
+#endif
 
 private:
     struct State;
