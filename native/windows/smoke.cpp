@@ -40,6 +40,15 @@ sockaddr_in localEndpoint(const std::wstring &ip)
     return local;
 }
 
+sockaddr_in6 loopbackEndpoint()
+{
+    sockaddr_in6 endpoint{};
+    endpoint.sin6_family = AF_INET6;
+    endpoint.sin6_addr = in6addr_loopback;
+    Udp(AF_INET6).bindEphemeral(endpoint); // Relay must bind this exact port.
+    return endpoint;
+}
+
 template<class Address, class Peer, int N>
 void transfer(SOCKET from, const Address &target, SOCKET to, Peer &sender, const char (&bytes)[N])
 {
@@ -160,6 +169,13 @@ int run()
     SetWindowTextW(item(Window::Server), L"  localhost  ");
     SetWindowTextW(item(Window::LocalPort), L"65536");
     if (!toggle() || visible() || text(Window::Status).find(L"65535") == std::wstring::npos) return 4;
+    auto setRemotePort = [&] {
+        const auto p = ntohs(loopbackEndpoint().sin6_port);
+        SetWindowTextW(item(Window::RemotePort), std::to_wstring(p).c_str());
+        return p;
+    };
+    const auto suffix = L":" + std::to_wstring(setRemotePort());
+    const auto hostname = L"localhost" + suffix;
     int port = 0;
     for (int attempt = 0; attempt < 2; ++attempt) {
         port = ntohs(localEndpoint(L"127.0.0.1").sin_port);
@@ -167,45 +183,46 @@ int run()
         if (!toggle() || !visible() || !IsWindowEnabled(item(Window::Copy)) ||
             IsWindowEnabled(item(Window::LocalPort)) || text(Window::Status) != L"转发中" ||
             text(Window::Command) != L"connect 127.0.0.1:" + std::to_wstring(port) ||
-            text(Window::Endpoint) != L"localhost:50721") return 5;
+            text(Window::Endpoint) != hostname) return 5;
         SendMessageW(endpoint, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 2));
         SendMessageW(endpoint, WM_LBUTTONUP, 0, MAKELPARAM(2, 2));
-        if (text(Window::Endpoint) != L"localhost:50721") return 6;
+        if (text(Window::Endpoint) != hostname) return 6;
         SendMessageW(endpoint, WM_RBUTTONDBLCLK, MK_RBUTTON, MAKELPARAM(2, 2));
-        if (text(Window::Endpoint) != L"localhost:50721") return 7;
+        if (text(Window::Endpoint) != hostname) return 7;
         SendMessageW(item(Window::Status), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(2, 2));
-        if (text(Window::Endpoint) != L"localhost:50721") return 8;
+        if (text(Window::Endpoint) != hostname) return 8;
         EnableWindow(endpoint, FALSE);
         click();
         EnableWindow(endpoint, TRUE);
-        if (text(Window::Endpoint) != L"localhost:50721") return 9;
+        if (text(Window::Endpoint) != hostname) return 9;
         click();
-        if (text(Window::Endpoint) != L"[::1]:50721") return 10;
+        if (text(Window::Endpoint) != L"[::1]" + suffix) return 10;
         click();
-        if (text(Window::Endpoint) != L"localhost:50721") return 11;
+        if (text(Window::Endpoint) != hostname) return 11;
         click();
         if (!toggle()) return 12;
         click();
         if (visible() || !text(Window::Endpoint).empty() || !text(Window::Command).empty() ||
             !IsWindowEnabled(item(Window::LocalPort)) || IsWindowEnabled(item(Window::Copy))) return 13;
     }
-    SetWindowTextW(item(Window::RemotePort), L"27015");
-    if (!toggle() || !visible() || !toggle() || !restored(L"localhost", port, 27015))
+    const int savedPort = setRemotePort();
+    if (!toggle() || !visible() || !toggle() || !restored(L"localhost", port, savedPort))
         return 18;
     SetWindowTextW(item(Window::Server), L"::");
-    SetWindowTextW(item(Window::RemotePort), L"27016");
-    if (!toggle() || visible() || !restored(L"localhost", port, 27015)) return 19;
+    const int literalPort = setRemotePort();
+    const auto literalSuffix = L":" + std::to_wstring(literalPort);
+    if (!toggle() || visible() || !restored(L"localhost", port, savedPort)) return 19;
 
     for (auto literal : {L"::1", L"[::1]"}) {
         SetWindowTextW(item(Window::Server), literal);
-        if (!toggle() || text(Window::Endpoint) != L"已隐藏:27016" || text(Window::Server) != literal)
+        if (!toggle() || text(Window::Endpoint) != L"已隐藏" + literalSuffix || text(Window::Server) != literal)
             return 14;
         click();
-        if (text(Window::Endpoint) != L"[::1]:27016" || !toggle()) return 15;
+        if (text(Window::Endpoint) != L"[::1]" + literalSuffix || !toggle()) return 15;
         DWORD values = 0;
         if (RegQueryInfoKeyW(settings.key, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                              &values, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS ||
-            values != 2 || !restored(L"", port, 27016)) return 20;
+            values != 2 || !restored(L"", port, literalPort)) return 20;
     }
     const DWORD invalid = 65536, zero = 0;
     const wchar_t badHost[] = L"::1";
@@ -215,11 +232,8 @@ int run()
     if (!restored(L"", 33233, 50721)) return 21;
 
     auto roundTrip = [&](const std::wstring &ip) {
-        Udp server(AF_INET6), game(AF_INET);
-        sockaddr_in6 remote{};
-        remote.sin6_family = AF_INET6;
-        remote.sin6_addr = in6addr_loopback;
-        server.bindEphemeral(remote);
+        Udp game(AF_INET);
+        const auto remote = loopbackEndpoint();
         const auto local = localEndpoint(ip);
         const auto portText = std::to_wstring(ntohs(local.sin_port));
         require(selectAddress(ip), "Cannot select IPv4");
@@ -232,19 +246,21 @@ int run()
 #endif
 
         const char request[23] = "game\0request", reply[56] = "server\0reply";
-        sockaddr_in6 peer{};
-        transfer(game.fd, local, server.fd, peer, request);
-        require(IN6_IS_ADDR_LOOPBACK(&peer.sin6_addr) && peer.sin6_port, "Wrong IPv6 sender");
-#ifdef L4D2_DIAGNOSTICS
-        require(waitForStats(L"游戏发来 1  发往服务器 1  服务器回包 0  回传游戏 0  错误码 0"),
-                "Incorrect outbound counters");
-#endif
+        // The relay sends to its own ::1 port, then forwards that datagram back to the game.
         sockaddr_in source{};
-        transfer(server.fd, peer, game.fd, source, reply);
+        transfer(game.fd, local, game.fd, source, request);
+        require(source.sin_addr.s_addr == local.sin_addr.s_addr && source.sin_port == local.sin_port,
+                "Wrong self-loop reply address or port");
+#ifdef L4D2_DIAGNOSTICS
+        require(waitForStats(L"游戏发来 1  发往服务器 1  服务器回包 1  回传游戏 1  错误码 0"),
+                "Incorrect self-loop counters");
+#endif
+        Udp alternate(AF_INET6);
+        transfer(alternate.fd, remote, game.fd, source, reply);
         require(source.sin_addr.s_addr == local.sin_addr.s_addr && source.sin_port == local.sin_port,
                 "Wrong IPv4 reply address or port");
 #ifdef L4D2_DIAGNOSTICS
-        require(waitForStats(L"游戏发来 1  发往服务器 1  服务器回包 1  回传游戏 1  错误码 0"),
+        require(waitForStats(L"游戏发来 1  发往服务器 1  服务器回包 2  回传游戏 2  错误码 0"),
                 "Incorrect reply counters");
 #endif
         require(toggle() && text(Window::Command).empty(), "Cannot stop forwarding");

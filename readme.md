@@ -23,11 +23,19 @@
 
 底部「转发中」默认只显示域名和端口。双击域名可查看当前转发使用的 IPv6 地址，再双击一次就会隐藏。每次启动转发都会恢复隐藏状态。直接输入 IPv6 时，底部会显示「已隐藏」，上方输入框仍会保留原地址。
 
-「转发中」表示本地转发器已经启动。实际联机还需要本机能通过 IPv6 访问服务器，并且服务端能在指定端口接收 UDP。如果域名只有 IPv4 记录，请向服主索取 IPv6 地址。若本地端口被占用，改用其他空闲端口并重新复制指令。
+「转发中」表示本地转发器已经启动。实际联机还需要本机能通过 IPv6 访问服务器，并且服务端能在指定端口接收 UDP。如果域名只有 IPv4 记录，请向服主索取 IPv6 地址。若本地 IPv4 端口被占用，改用其他空闲端口并重新复制指令。
 
 每次打开助手都会重新选择本地 IPv4。使用 VPN 或多张网卡时可以手动切换。找不到可用的出口地址时会回退到 `127.0.0.1`，也可以手动选它来限制为仅本机访问。若游戏连接回环地址超时，请改选实际联网的网卡并重新复制指令。
 
-监听网卡地址时，网络中的其他设备也可能向该端口发包。每个实例按最近发包的游戏客户端回传数据。本地 IPv6 源端口由系统分配。
+监听网卡地址时，网络中的其他设备也可能向该端口发包。macOS 和 FreeBSD 使用系统分配的 IPv6 源端口，回包发给最近发包的 IPv4 客户端。
+
+### Windows 转发行为
+
+Windows 版沿用 [原版的 UDP 转发逻辑](https://github.com/ll2594/L4D2IPV6ConnectHelper/blob/1.0/UdpForwarder_lib/src/UdpForwarder.cpp)。默认本地 IPv4 端口为 `33233`，可以手动修改。
+
+- 本地 IPv6 绑定与服务器相同的 UDP 端口。例如远程端口为 `27016` 时，本机也要能绑定相应 IPv6 地址的 `27016`。如果绑定失败，请释放该端口或选择其他可用的本地 IPv6 地址。修改本地 IPv4 端口无法解决这个冲突。
+- 助手将收到的 IPv4 数据报原样转发给服务器。首个发包的 IPv4 地址和端口决定回包去向，直到停止转发。游戏重启或换端口后，请停止再启动转发。
+- 与原版一样，IPv6 套接字接收来自任意地址和端口的数据报。首个 IPv4 客户端确定后，收到的 IPv6 数据报都会转给它。请选择可信网络，按需限制入站流量。
 
 ## 从源码构建
 
@@ -116,7 +124,7 @@ This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. At
 
 The first launch uses local port `33233` and remote port `50721`. Each successful start saves the hostname and both ports for the next launch. Using an IPv6 literal clears the saved hostname and keeps only the ports.
 
-The Windows client uses native Win32 controls and Winsock. It runs without Qt. The macOS client uses AppKit on Apple Silicon, and the FreeBSD client uses Qt 6 Widgets. See the CMake commands above for each platform.
+The Windows client uses native Win32 controls and Winsock. It binds the local IPv6 socket to the server's UDP port and forwards incoming IPv6 datagrams from any sender to the first IPv4 client. Stop and restart forwarding if the game's source port changes. The macOS client uses AppKit on Apple Silicon, and the FreeBSD client uses Qt 6 Widgets. See the CMake commands above for each platform.
 
 ## 致谢
 

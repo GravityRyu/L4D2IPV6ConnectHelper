@@ -40,7 +40,9 @@ std::string numericAddress(const sockaddr *address, int length)
     return host;
 }
 
-sockaddr_in6 lookup(std::string host, bool local = false)
+enum class Lookup { First, RelayTarget, LocalAddress };
+
+sockaddr_in6 lookup(std::string host, Lookup mode = Lookup::First)
 {
     ensureWinsock();
     if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
@@ -55,15 +57,42 @@ sockaddr_in6 lookup(std::string host, bool local = false)
     ADDRINFOW hints{};
     hints.ai_family = AF_INET6;
     hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_flags = local ? AI_NUMERICHOST : 0;
+    hints.ai_flags = mode == Lookup::LocalAddress ? AI_NUMERICHOST : 0;
     ADDRINFOW *results = nullptr;
     if (GetAddrInfoW(name, nullptr, &hints, &results) != 0)
         throw std::runtime_error("无法解析 IPv6 地址，请检查域名和网络连接");
-    const auto address = *reinterpret_cast<const sockaddr_in6 *>(results->ai_addr);
+    // Qt 1.0's server field kept the last IPv6 answer. The command generator uses the first.
+    sockaddr_in6 address{};
+    for (auto *entry = results; entry; entry = entry->ai_next) {
+        const auto &candidate = *reinterpret_cast<const sockaddr_in6 *>(entry->ai_addr);
+        if (!IN6_IS_ADDR_V4MAPPED(&candidate.sin6_addr) && !IN6_IS_ADDR_UNSPECIFIED(&candidate.sin6_addr))
+            address = candidate;
+        if (mode != Lookup::RelayTarget) break;
+    }
     FreeAddrInfoW(results);
-    if (IN6_IS_ADDR_V4MAPPED(&address.sin6_addr) || IN6_IS_ADDR_UNSPECIFIED(&address.sin6_addr))
+    if (IN6_IS_ADDR_UNSPECIFIED(&address.sin6_addr))
         throw std::runtime_error("请输入有效的 IPv6 地址");
     return address;
+}
+
+sockaddr_in6 routedSource(const sockaddr_in6 &destination)
+{
+    // Only the temporary socket is connected. No datagram is sent during route selection.
+    const SOCKET probe = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (probe == INVALID_SOCKET) fail("创建 IPv6 路由查询套接字失败");
+    sockaddr_in6 source{};
+    int length = sizeof(source);
+    const bool routed = connect(probe, reinterpret_cast<const sockaddr *>(&destination), sizeof(destination)) == 0 &&
+                        getsockname(probe, reinterpret_cast<sockaddr *>(&source), &length) == 0;
+    const int error = routed ? 0 : WSAGetLastError();
+    closesocket(probe);
+    if (!routed) {
+        WSASetLastError(error);
+        fail("自动选择本地 IPv6 地址失败");
+    }
+    if (IN6_IS_ADDR_UNSPECIFIED(&source.sin6_addr) || IN6_IS_ADDR_V4MAPPED(&source.sin6_addr))
+        throw std::runtime_error("请选择有效的本地 IPv6 地址");
+    return source;
 }
 
 } // namespace
@@ -133,6 +162,7 @@ std::string resolveIPv6(const std::string &server)
 struct Relay::State {
     SOCKET ipv4 = INVALID_SOCKET;
     SOCKET ipv6 = INVALID_SOCKET;
+    sockaddr_in6 destination{};
     WSAEVENT events[3]{}; // Stop, IPv4 readable, IPv6 readable.
     std::thread worker;
     std::string command;
@@ -184,6 +214,7 @@ struct Relay::State {
     void run()
     {
         sockaddr_in game{};
+        bool haveGame = false;
         char packet[65536];
         for (;;) {
             const auto ready = WSAWaitForMultipleEvents(3, events, FALSE, WSA_INFINITE, FALSE);
@@ -203,15 +234,20 @@ struct Relay::State {
                                        reinterpret_cast<sockaddr *>(&sender), &length);
                 recordPacket(GameIn, n);
                 if (n >= 0) {
-                    game = sender; // Reconnecting can change the game's source port.
-                    recordPacket(ServerOut, send(ipv6, packet, n, 0));
+                    // Match Qt 1.0: only the first sender owns the return path until restart.
+                    if (!haveGame) {
+                        game = sender;
+                        haveGame = true;
+                    }
+                    recordPacket(ServerOut, sendto(ipv6, packet, n, 0,
+                        reinterpret_cast<const sockaddr *>(&destination), sizeof(destination)));
                 }
             }
             if (!readEvents(ipv6, events[2], pending)) return;
             if (pending.lNetworkEvents & FD_READ) {
-                const int n = recv(ipv6, packet, sizeof(packet), 0);
+                const int n = recvfrom(ipv6, packet, sizeof(packet), 0, nullptr, nullptr);
                 recordPacket(ServerIn, n);
-                if (n >= 0 && game.sin_port) {
+                if (n >= 0 && haveGame) {
                     recordPacket(GameOut, sendto(ipv4, packet, n, 0,
                         reinterpret_cast<const sockaddr *>(&game), sizeof(game)));
                 }
@@ -234,28 +270,28 @@ Relay::Relay(const Config &config) : state(std::make_unique<State>())
         local4.sin_addr.s_addr == INADDR_ANY)
         throw std::runtime_error("请选择有效的本地 IPv4 地址");
 
-    auto remote = lookup(config.server);
+    auto &remote = state->destination;
+    remote = lookup(config.server, Lookup::RelayTarget);
     remote.sin6_port = htons(static_cast<unsigned short>(config.remotePort));
-    sockaddr_in6 local6{};
-    local6.sin6_family = AF_INET6;
-    if (!config.local6.empty())
-        local6 = lookup(config.local6, true);
+    auto local6 = config.local6.empty() ? routedSource(remote) : lookup(config.local6, Lookup::LocalAddress);
+    local6.sin6_port = remote.sin6_port;
 
-    state->ipv4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (state->ipv4 == INVALID_SOCKET)
-        fail("创建 IPv4 套接字失败");
     state->ipv6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (state->ipv6 == INVALID_SOCKET)
         fail("创建 IPv6 套接字失败");
     const BOOL exclusive = TRUE;
+    if (setsockopt(state->ipv6, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   reinterpret_cast<const char *>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR ||
+        bind(state->ipv6, reinterpret_cast<const sockaddr *>(&local6), sizeof(local6)) == SOCKET_ERROR)
+        fail("绑定本地 IPv6 端口失败");
+
+    state->ipv4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (state->ipv4 == INVALID_SOCKET)
+        fail("创建 IPv4 套接字失败");
     if (setsockopt(state->ipv4, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
                    reinterpret_cast<const char *>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR ||
         bind(state->ipv4, reinterpret_cast<const sockaddr *>(&local4), sizeof(local4)) == SOCKET_ERROR)
         fail("绑定本地 IPv4 端口失败");
-    if (bind(state->ipv6, reinterpret_cast<const sockaddr *>(&local6), sizeof(local6)) == SOCKET_ERROR)
-        fail("绑定本地 IPv6 地址失败");
-    if (connect(state->ipv6, reinterpret_cast<const sockaddr *>(&remote), sizeof(remote)) == SOCKET_ERROR)
-        fail("连接 IPv6 服务器失败");
 
     for (auto &event : state->events) {
         event = WSACreateEvent();

@@ -1,6 +1,7 @@
 #include "Relay.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
@@ -58,25 +59,77 @@ void expectFailure(const l4d::Config &config)
     throw std::runtime_error("Invalid or conflicting configuration was accepted");
 }
 
-void roundTrip(SOCKET game, SOCKET server, const sockaddr_in &local, const std::string &payload)
+sockaddr_in6 bind6(SOCKET fd, const in6_addr &address)
+{
+    sockaddr_in6 endpoint{};
+    endpoint.sin6_family = AF_INET6;
+    endpoint.sin6_addr = address;
+    int length = sizeof(endpoint);
+    check(bind(fd, reinterpret_cast<const sockaddr *>(&endpoint), length) == 0 &&
+          getsockname(fd, reinterpret_cast<sockaddr *>(&endpoint), &length) == 0,
+          "Cannot allocate local IPv6 port");
+    return endpoint;
+}
+
+template<class Address>
+void sendPacket(SOCKET fd, const Address &target, const std::string &payload)
 {
     const int size = static_cast<int>(payload.size());
-    check(sendto(game, payload.data(), size, 0, reinterpret_cast<const sockaddr *>(&local),
-                 sizeof(local)) == size, "game send failed");
-    sockaddr_in6 peer{};
-    int length = sizeof(peer);
+    check(sendto(fd, payload.data(), size, 0, reinterpret_cast<const sockaddr *>(&target),
+                 sizeof(target)) == size, "UDP send failed");
+}
+
+template<class Address>
+Address receivePacket(SOCKET fd, const std::string &payload)
+{
+    Address source{};
+    int length = sizeof(source);
     char buffer[256];
-    check(recvfrom(server, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr *>(&peer), &length) == size
-          && std::string(buffer, size) == payload, "IPv6 packet missing or damaged");
-    check(peer.sin6_port != 0 && IN6_IS_ADDR_LOOPBACK(&peer.sin6_addr), "Unexpected IPv6 sender");
-    check(sendto(server, buffer, size, 0, reinterpret_cast<const sockaddr *>(&peer),
-                 length) == size, "server send failed");
-    sockaddr_in source{};
-    length = sizeof(source);
-    check(recvfrom(game, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr *>(&source), &length) == size
-          && std::string(buffer, size) == payload, "IPv4 reply missing or damaged");
+    int n = recvfrom(fd, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr *>(&source), &length);
+    check(n >= 0 && std::string(buffer, n) == payload, "UDP datagram missing or damaged");
+    return source;
+}
+
+void expectReply(SOCKET game, const sockaddr_in &local, const std::string &payload)
+{
+    const auto source = receivePacket<sockaddr_in>(game, payload);
     check(source.sin_port == local.sin_port && source.sin_addr.s_addr == local.sin_addr.s_addr,
           "Unexpected IPv4 reply source");
+}
+
+void independentServer(l4d::Config config, const sockaddr_in &local)
+{
+    // Two local addresses on one /64 allow separate sockets to use the same UDP port.
+    const auto addresses = l4d::localAddresses(AF_INET6);
+    for (const auto &a : addresses) {
+        in6_addr source{};
+        if (inet_pton(AF_INET6, a.c_str(), &source) != 1 || IN6_IS_ADDR_LOOPBACK(&source) ||
+            IN6_IS_ADDR_LINKLOCAL(&source) || IN6_IS_ADDR_UNSPECIFIED(&source)) continue;
+        for (const auto &b : addresses) {
+            in6_addr target{};
+            if (a == b || inet_pton(AF_INET6, b.c_str(), &target) != 1 ||
+                std::memcmp(&source, &target, 8) != 0) continue;
+            Socket server(AF_INET6), first(AF_INET), second(AF_INET);
+            const auto endpoint = bind6(server.fd, target);
+            config.local6 = a;
+            config.server = b;
+            config.remotePort = ntohs(endpoint.sin6_port);
+            l4d::Relay relay(config);
+            for (SOCKET sender : {first.fd, second.fd}) {
+                const std::string payload = sender == first.fd ? "first" : "second";
+                sendPacket(sender, local, payload);
+                const auto peer = receivePacket<sockaddr_in6>(server.fd, payload);
+                check(peer.sin6_port == endpoint.sin6_port &&
+                      std::memcmp(&peer.sin6_addr, &source, sizeof(source)) == 0,
+                      "Wrong IPv6 source address or port");
+                sendPacket(server.fd, peer, payload);
+                expectReply(first.fd, local, payload);
+            }
+            std::cout << "Separate local IPv6 server passed\n";
+            return;
+        }
+    }
+    std::cout << "SKIP: no pair of local non-loopback IPv6 addresses on one /64\n";
 }
 
 void test()
@@ -108,18 +161,6 @@ void test()
     config.remotePort = 65536;
     expectFailure(config);
 
-    Socket server(AF_INET6);
-    sockaddr_in6 endpoint{};
-    endpoint.sin6_family = AF_INET6;
-    endpoint.sin6_addr = in6addr_loopback;
-    int length = sizeof(endpoint);
-    check(bind(server.fd, reinterpret_cast<const sockaddr *>(&endpoint), length) == 0,
-          "Cannot bind IPv6 loopback");
-    check(getsockname(server.fd, reinterpret_cast<sockaddr *>(&endpoint), &length) == 0,
-          "Cannot determine server port");
-    config.remotePort = ntohs(endpoint.sin6_port);
-    config.localPort = 0;
-    expectFailure(config);
     sockaddr_in local{};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -131,22 +172,49 @@ void test()
         local.sin_port = htons(static_cast<unsigned short>(config.localPort));
         std::cout << "33233 unavailable, using port " << config.localPort << '\n';
     }
-    Socket game(AF_INET);
+    sockaddr_in6 endpoint{};
+    {
+        Socket occupied(AF_INET6);
+        endpoint = bind6(occupied.fd, in6addr_loopback);
+        config.remotePort = ntohs(endpoint.sin6_port);
+        expectFailure(config); // An occupied IPv6 port must not trigger ephemeral fallback.
+    }
+    auto invalid = config;
+    invalid.localPort = 0;
+    expectFailure(invalid);
+
+    Socket first(AF_INET), second(AF_INET);
     {
         l4d::Relay relay(config);
         check(relay.command() == "connect 127.0.0.1:" + std::to_string(config.localPort),
               "Wrong game command");
         check(relay.remoteAddress() == "::1", "Wrong remote address");
-        expectFailure(config);
-        roundTrip(game.fd, server.fd, local, std::string("one\0two", 7));
-        Socket reconnected(AF_INET);
-        roundTrip(reconnected.fd, server.fd, local, "new game port");
+        auto conflict = config;
+        conflict.remotePort = ntohs(bind6(Socket(AF_INET6).fd, in6addr_loopback).sin6_port);
+        expectFailure(conflict);
+        // The relay sends to its own ::1 socket, not a separate server.
+        const std::string binary("one\0two", 7);
+        sendPacket(first.fd, local, binary);
+        expectReply(first.fd, local, binary);
+        sendPacket(second.fd, local, "second client");
+        expectReply(first.fd, local, "second client");
+        Socket other(AF_INET6);
+        const auto alternate = bind6(other.fd, in6addr_loopback);
+        check(alternate.sin6_port != endpoint.sin6_port, "Expected a different source port");
+        sendPacket(other.fd, endpoint, "reply from another port");
+        expectReply(first.fd, local, "reply from another port");
     }
-    config.server = "[::1]";
-    config.local6 = "::1";
-    l4d::Relay restarted(config);
-    roundTrip(game.fd, server.fd, local, "");
-    roundTrip(game.fd, server.fd, local, "restarted");
+    {
+        config.server = "[::1]";
+        config.local6 = "::1";
+        l4d::Relay restarted(config);
+        sendPacket(second.fd, local, "");
+        expectReply(second.fd, local, "");
+        sendPacket(first.fd, local, "restarted");
+        expectReply(second.fd, local, "restarted");
+    }
+    std::cout << "IPv6 self-loop and alternate source passed\n";
+    independentServer(config, local);
 }
 
 } // namespace
