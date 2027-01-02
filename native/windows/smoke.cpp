@@ -111,7 +111,6 @@ int run()
                field(other, Window::LocalPort) == std::to_wstring(local) &&
                field(other, Window::RemotePort) == std::to_wstring(remote) &&
                field(other, Window::Local4) == initial4 && field(other, Window::Local6) == L"自动" &&
-               IsDlgButtonChecked(other, Window::LoopbackCommand) == BST_UNCHECKED &&
                bool(IsWindowEnabled(GetDlgItem(other, Window::Toggle))) == (*host != 0);
     };
     auto waitFor = [](auto ready, DWORD timeout) {
@@ -131,21 +130,16 @@ int run()
         return waitFor([&] { return IsWindowEnabled(item(Window::Toggle)); }, 4000);
     };
     HWND endpoint = item(Window::Endpoint);
-    HWND option = item(Window::LoopbackCommand);
-    auto optionVisible = [&] { return (GetWindowLongW(option, GWL_STYLE) & WS_VISIBLE) != 0; };
     auto selectAddress = [&](const std::wstring &ip) {
         HWND box = item(Window::Local4);
         auto index = SendMessageW(box, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(ip.c_str()));
         if (index == CB_ERR || SendMessageW(box, CB_SETCURSEL, index, 0) != index) return false;
-        SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(Window::Local4, CBN_SELCHANGE), reinterpret_cast<LPARAM>(box));
-        return text(Window::Local4) == ip && optionVisible() == (ip == L"127.0.0.1");
+        return text(Window::Local4) == ip;
     };
     auto click = [&] { SendMessageW(endpoint, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(2, 2)); };
     auto visible = [&] { return (GetWindowLongW(endpoint, GWL_STYLE) & WS_VISIBLE) != 0; };
 
-    if (!endpoint || visible() || !option || optionVisible() != (initial4 == L"127.0.0.1") ||
-        IsDlgButtonChecked(hwnd, Window::LoopbackCommand) != BST_UNCHECKED ||
-        IsWindowEnabled(item(Window::Toggle)) || IsWindowEnabled(item(Window::Copy)) ||
+    if (!endpoint || visible() || IsWindowEnabled(item(Window::Toggle)) || IsWindowEnabled(item(Window::Copy)) ||
         text(Window::Local4) != initial4 || text(Window::Local6) != L"自动" ||
         text(Window::LocalPort) != L"33233" || text(Window::RemotePort) != L"50721")
         return 2;
@@ -228,25 +222,11 @@ int run()
         server.bindEphemeral(remote);
         const auto local = localEndpoint(ip);
         const auto portText = std::to_wstring(ntohs(local.sin_port));
-        require(selectAddress(ip), "Incorrect loopback option visibility");
-        require(IsDlgButtonChecked(hwnd, Window::LoopbackCommand) == BST_UNCHECKED, "Stale loopback option");
+        require(selectAddress(ip), "Cannot select IPv4");
         SetWindowTextW(item(Window::Server), L"::1");
         SetWindowTextW(item(Window::RemotePort), std::to_wstring(ntohs(remote.sin6_port)).c_str());
         SetWindowTextW(item(Window::LocalPort), portText.c_str());
-        const auto standard = L"connect " + ip + L":" + portText;
-        require(toggle() && text(Window::Command) == standard, "Incorrect game command");
-        if (ip == L"127.0.0.1") {
-            const auto compatible = L"net_usesocketsforloopback 1; " + standard;
-            SetWindowTextW(item(Window::Copy), L"已复制");
-            SendMessageW(option, BM_CLICK, 0, 0);
-            require(text(Window::Command) == compatible && text(Window::Copy) == L"复制(&C)",
-                    "Loopback command or copy state not updated");
-            SendMessageW(option, BM_CLICK, 0, 0);
-            require(text(Window::Command) == standard, "Cannot restore standard command");
-            SendMessageW(option, BM_CLICK, 0, 0);
-            require(text(Window::Command) == compatible && text(Window::Endpoint).find(L"::1") == std::wstring::npos,
-                    "Compatibility toggle changed private endpoint");
-        }
+        require(toggle() && text(Window::Command) == L"connect " + ip + L":" + portText, "Incorrect game command");
 #ifdef L4D2_DIAGNOSTICS
         require(text(Window::Diagnostics) == zeroStats, "Counters not reset on start");
 #endif

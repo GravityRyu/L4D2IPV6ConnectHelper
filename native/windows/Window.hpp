@@ -22,8 +22,7 @@ public:
     static constexpr auto title = L"L4D2 IPv6 联机助手";
     static constexpr int clientHeight = 254;
 #endif
-    enum Id { Server = 1001, RemotePort, Local4, LocalPort, Local6, Command, Copy, Status, Endpoint,
-              Toggle, Diagnostics, LoopbackCommand };
+    enum Id { Server = 1001, RemotePort, Local4, LocalPort, Local6, Command, Copy, Status, Endpoint, Toggle, Diagnostics };
 
     explicit Window(const std::wstring &path = L"Software\\L4D2Helper") : settingsPath(path) {}
 
@@ -67,7 +66,6 @@ private:
     const std::wstring settingsPath;
     std::wstring hiddenEndpoint, portSuffix;
     bool revealed = false;
-    int commandOffset = 0;
 
 #ifdef L4D2_DIAGNOSTICS
     RelayStats displayed{};
@@ -208,8 +206,6 @@ private:
             SendMessageW(box, CB_SETCURSEL, index == CB_ERR ? 0 : index, 0);
         }
         add(Divider, L"STATIC", L"", SS_ETCHEDHORZ);
-        add(LoopbackCommand, L"BUTTON", L"使用回环兼容指令（实验性）", WS_TABSTOP | BS_AUTOCHECKBOX);
-        updateLoopbackOption();
         add(CommandLabel, L"STATIC", L"游戏指令(&G)", label);
         add(Command, L"EDIT", L"", edit | ES_READONLY, WS_EX_CLIENTEDGE);
         SendMessageW(item(Command), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"启动转发后生成"));
@@ -228,35 +224,6 @@ private:
 #endif
     }
 
-    void updateLoopbackOption()
-    {
-        HWND box = item(Local4);
-        // CBN_SELCHANGE may be sent before Windows updates the combo box's displayed text.
-        const auto loopback = SendMessageW(box, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"127.0.0.1"));
-        const bool selected = loopback != CB_ERR && SendMessageW(box, CB_GETCURSEL, 0, 0) == loopback;
-        if (!selected) CheckDlgButton(hwnd, LoopbackCommand, BST_UNCHECKED);
-        ShowWindow(item(LoopbackCommand), selected ? SW_SHOWNA : SW_HIDE);
-        const int offset = selected ? 28 : 0;
-        if (commandOffset == offset) return;
-        commandOffset = offset;
-        if (font) {
-            RECT current{};
-            GetWindowRect(hwnd, &current);
-            layout(dpi, &current);
-        }
-    }
-
-    void updateCommand()
-    {
-        std::wstring value = relay ? wide(relay->command()) : L"";
-        if (value.rfind(L"connect 127.0.0.1:", 0) == 0 &&
-            IsDlgButtonChecked(hwnd, LoopbackCommand) == BST_CHECKED)
-            value.insert(0, L"net_usesocketsforloopback 1; ");
-        SetWindowTextW(item(Command), value.c_str());
-        KillTimer(hwnd, CopyTimer);
-        SetWindowTextW(item(Copy), L"复制(&C)");
-    }
-
     void layout(UINT newDpi, const RECT *suggested)
     {
         dpi = newDpi;
@@ -268,7 +235,7 @@ private:
             SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         if (old) DeleteObject(old);
 
-        RECT bounds{0, 0, px(580), px(clientHeight + commandOffset)};
+        RECT bounds{0, 0, px(580), px(clientHeight)};
         AdjustWindowRectExForDpi(&bounds, style, FALSE, 0, dpi);
         int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
         MONITORINFO monitor{sizeof(monitor)};
@@ -287,15 +254,10 @@ private:
         place(PortLabel, 372, 60, 82);    place(LocalPort, 464, 60, 96);
         place(Local6Label, 16, 100, 82);  place(Local6, 108, 100, 452, 260);
         place(Divider, 20, 144, 540, 2);
-        place(CommandLabel, 16, 162, 82);
-        place(LoopbackCommand, 108, 162, 346);
-        // Give the longer command the full row below its label and checkbox.
-        const int commandLeft = commandOffset ? 20 : 108;
-        place(Command, commandLeft, 162 + commandOffset, 454 - commandLeft);
-        place(Copy, 464, 160 + commandOffset, 96, 30);
-        place(Toggle, 464, 204 + commandOffset, 96, 30);
+        place(CommandLabel, 16, 162, 82); place(Command, 108, 162, 346);
+        place(Copy, 464, 160, 96, 30);   place(Toggle, 464, 204, 96, 30);
 #ifdef L4D2_DIAGNOSTICS
-        place(Diagnostics, 20, 240 + commandOffset, 540, 26);
+        place(Diagnostics, 20, 240, 540, 26);
 #endif
         for (Id id : {Local4, Local6}) SendMessageW(item(id), CB_SETITEMHEIGHT, -1, px(20));
         for (Id id : {Server, RemotePort, LocalPort, Command})
@@ -305,7 +267,7 @@ private:
 
     void positionStatus()
     {
-        MoveWindow(item(Status), px(20), px(204 + commandOffset), px(relay ? 46 : 434), px(30), TRUE);
+        MoveWindow(item(Status), px(20), px(204), px(relay ? 46 : 434), px(30), TRUE);
         if (!relay) return;
         HDC dc = GetDC(hwnd);
         auto old = SelectObject(dc, font);
@@ -316,7 +278,7 @@ private:
         ReleaseDC(hwnd, dc);
         int height = size.cy;
         int width = std::min<int>(size.cx + 1, px(382));
-        MoveWindow(item(Endpoint), px(72), px(219 + commandOffset) - height / 2, width, height, TRUE);
+        MoveWindow(item(Endpoint), px(72), px(219) - height / 2, width, height, TRUE);
     }
 
     void endpointTip(UINT message, LPCWSTR hint)
@@ -382,8 +344,9 @@ private:
         ShowWindow(item(Endpoint), SW_HIDE);
         SetWindowTextW(item(Endpoint), L"");
         endpointTip(TTM_UPDATETIPTEXTW, L"");
-        updateCommand();
+        SetWindowTextW(item(Command), L"");
         EnableWindow(item(Copy), FALSE);
+        SetWindowTextW(item(Copy), L"复制(&C)");
         SetWindowTextW(item(Toggle), L"启动转发(&T)");
         EnableWindow(item(Toggle), !text(Server).empty());
         setEditing(true);
@@ -398,7 +361,6 @@ private:
             idle(L"已停止");
             return;
         }
-        updateLoopbackOption();
         Config config;
         auto host = text(Server);
         config.server = utf8(host);
@@ -437,7 +399,7 @@ private:
             return idle(wide(error.what()).c_str());
         }
         saveSettings();
-        updateCommand();
+        SetWindowTextW(item(Command), wide(relay->command()).c_str());
         EnableWindow(item(Copy), TRUE);
         SetWindowTextW(item(Status), L"转发中");
         SetWindowTextW(item(Toggle), L"停止转发(&T)");
@@ -481,10 +443,6 @@ private:
         case WM_COMMAND:
             if (LOWORD(wp) == Server && HIWORD(wp) == EN_CHANGE)
                 EnableWindow(self->item(Toggle), !self->text(Server).empty() && !self->startup.valid());
-            if (LOWORD(wp) == Local4 && HIWORD(wp) == CBN_SELCHANGE)
-                self->updateLoopbackOption();
-            if (LOWORD(wp) == LoopbackCommand && HIWORD(wp) == BN_CLICKED)
-                self->updateCommand();
             if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == Toggle && IsWindowEnabled(self->item(Toggle)))
                 self->toggle();
             if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == Copy && self->relay) {
