@@ -28,6 +28,10 @@ target_link_libraries(socatCmdGenerator PRIVATE relay)
 install(TARGETS socatCmdGenerator RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(BUILD_TESTING)
+    add_executable(ipv4_selection_test ../tests/ipv4_selection_test.cpp)
+    target_link_libraries(ipv4_selection_test PRIVATE relay)
+    add_test(NAME ipv4_selection_test COMMAND ipv4_selection_test)
+
     add_executable(relay_test ${relay_test_source})
     target_link_libraries(relay_test PRIVATE relay)
     add_test(NAME relay_test COMMAND relay_test)

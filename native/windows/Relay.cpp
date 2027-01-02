@@ -1,4 +1,5 @@
 #include "Relay.hpp"
+#include "IPv4Selection.hpp"
 
 #include <iphlpapi.h>
 
@@ -130,27 +131,22 @@ std::vector<std::string> localAddresses(int family)
 std::string preferredIPv4()
 {
     ensureWinsock();
-    constexpr auto fallback = "127.0.0.1";
+    char routed[INET_ADDRSTRLEN]{};
     const SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd == INVALID_SOCKET) return fallback;
-
-    // UDP connect to TEST-NET-1 asks the kernel for a route without sending a datagram.
-    sockaddr_in target{};
-    target.sin_family = AF_INET;
-    target.sin_port = htons(9);
-    inet_pton(AF_INET, "192.0.2.1", &target.sin_addr);
-    sockaddr_in source{};
-    int size = sizeof(source);
-    const bool routed = connect(fd, reinterpret_cast<const sockaddr *>(&target), sizeof(target)) == 0 &&
-                        getsockname(fd, reinterpret_cast<sockaddr *>(&source), &size) == 0;
-    closesocket(fd);
-    if (!routed) return fallback;
-
-    const auto ip = numericAddress(reinterpret_cast<const sockaddr *>(&source), size);
-    if (ip == "0.0.0.0" || ip.rfind("127.", 0) == 0 || ip.rfind("169.254.", 0) == 0)
-        return fallback;
-    const auto addresses = localAddresses(AF_INET);
-    return std::find(addresses.begin(), addresses.end(), ip) != addresses.end() ? ip : fallback;
+    if (fd != INVALID_SOCKET) {
+        // UDP connect to TEST-NET-1 asks the kernel for a route without sending a datagram.
+        sockaddr_in target{};
+        target.sin_family = AF_INET;
+        target.sin_port = htons(9);
+        inet_pton(AF_INET, "192.0.2.1", &target.sin_addr);
+        sockaddr_in source{};
+        int size = sizeof(source);
+        if (connect(fd, reinterpret_cast<const sockaddr *>(&target), sizeof(target)) == 0 &&
+            getsockname(fd, reinterpret_cast<sockaddr *>(&source), &size) == 0)
+            inet_ntop(AF_INET, &source.sin_addr, routed, sizeof(routed));
+        closesocket(fd);
+    }
+    return selectIPv4(localAddresses(AF_INET), routed);
 }
 
 std::string resolveIPv6(const std::string &server)

@@ -15,7 +15,7 @@
 ![macOS 联机助手窗口](img/macos.png)
 
 1. 在运行游戏的电脑上打开助手，填入服务器域名或 IPv6 地址。支持 `::1` 或 `[::1]` 这样的地址格式，端口单独填写。
-2. 把远程端口改为服务器提供的 UDP 端口。首次使用时，远程端口为 `50721`，本地端口为 `33233`，本地 IPv6 为「自动」。助手会按系统路由选中当前联网网卡的 IPv4 地址。
+2. 把远程端口改为服务器提供的 UDP 端口。首次使用时，远程端口为 `50721`，本地端口为 `33233`，本地 IPv6 为「自动」。助手会优先选中本机的局域网 IPv4 地址。
 3. 点击「启动转发」。看到「转发中」后点击「复制」，将指令粘贴到游戏开发者控制台运行。例如，本机 IPv4 为 `192.168.1.20` 时，指令为 `connect 192.168.1.20:33233`。请使用自己窗口里的指令。
 4. 游戏期间保持助手运行。要更换服务器或端口，先点击「停止转发」。
 
@@ -25,7 +25,9 @@
 
 「转发中」表示本地转发器已经启动。实际联机还需要本机能通过 IPv6 访问服务器，并且服务端能在指定端口接收 UDP。如果域名只有 IPv4 记录，请向服主索取 IPv6 地址。若本地 IPv4 端口被占用，改用其他空闲端口并重新复制指令。
 
-每次打开助手都会重新选择本地 IPv4。使用 VPN 或多张网卡时可以手动切换。找不到可用的出口地址时会回退到 `127.0.0.1`，也可以手动选它来限制为仅本机访问。若游戏连接回环地址超时，请改选实际联网的网卡并重新复制指令。
+Windows、macOS 和 FreeBSD 每次启动都会从已启用的网卡中选择本地 IPv4。优先顺序为 `192.168.x.x`、`10.x.x.x`、`172.16.x.x` 至 `172.31.x.x`、其他可用的单播地址。同一优先级有多个地址时，优先选系统路由使用的地址，否则选网卡列表中的第一个。没有默认路由也可以选中局域网地址。
+
+找不到可用地址时会回退到 `127.0.0.1`。也可以手动选它来限制 IPv4 端口仅供本机访问。若游戏连接回环地址超时，请改选实际联网的网卡并重新复制指令。
 
 监听网卡地址时，网络中的其他设备也可能向该端口发包。macOS 和 FreeBSD 使用系统分配的 IPv6 源端口，回包发给最近发包的 IPv4 客户端。
 
@@ -120,7 +122,7 @@ macOS 和 FreeBSD 的转发测试会临时占用 `127.0.0.1:33233`，界面测�
 
 The status line shows the server name and port by default. Double-click the name to reveal the current IPv6 address and double-click again to hide it. Each new session starts with the address hidden. If you enter an IPv6 literal, it remains visible in the input field.
 
-This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. At startup, the helper selects the IPv4 address used by the system route. You can select `127.0.0.1` manually for local-only access. Enter the server name and UDP port, start forwarding, and copy the generated command into the game console. Keep the helper running while playing.
+This port lets Left 4 Dead 2 reach IPv6 UDP servers through an IPv4 listener. All three platforms prefer `192.168.0.0/16`, then `10.0.0.0/8`, then `172.16.0.0/12`, then other usable unicast addresses. The system route breaks ties within each group. You can select `127.0.0.1` manually for local-only access. Enter the server name and UDP port, start forwarding, and copy the generated command into the game console. Keep the helper running while playing.
 
 The first launch uses local port `33233` and remote port `50721`. Each successful start saves the hostname and both ports for the next launch. Using an IPv6 literal clears the saved hostname and keeps only the ports.
 
