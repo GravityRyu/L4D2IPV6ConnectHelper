@@ -25,6 +25,25 @@ struct Socket {
     ~Socket() { closesocket(fd); }
 };
 
+// Probe without sending. Relay must acquire its own exclusive bind before any test traffic.
+int availablePort(sockaddr_in local)
+{
+    Socket probe(AF_INET);
+    const BOOL exclusive = TRUE;
+    check(setsockopt(probe.fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                     reinterpret_cast<const char *>(&exclusive), sizeof(exclusive)) == 0,
+          "Cannot make IPv4 probe exclusive");
+    int length = sizeof(local);
+    if (bind(probe.fd, reinterpret_cast<const sockaddr *>(&local), length) == SOCKET_ERROR) {
+        const int error = WSAGetLastError();
+        if (local.sin_port && (error == WSAEADDRINUSE || error == WSAEACCES)) return 0;
+        throw std::runtime_error("IPv4 probe failed: " + std::to_string(error));
+    }
+    check(getsockname(probe.fd, reinterpret_cast<sockaddr *>(&local), &length) == 0,
+          "Cannot determine IPv4 probe port");
+    return ntohs(local.sin_port);
+}
+
 void expectFailure(const l4d::Config &config)
 {
     try {
@@ -101,15 +120,22 @@ void test()
     config.remotePort = ntohs(endpoint.sin6_port);
     config.localPort = 0;
     expectFailure(config);
-    config.localPort = l4d::defaultLocalPort;
     sockaddr_in local{};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     local.sin_port = htons(l4d::defaultLocalPort);
+    config.localPort = availablePort(local);
+    if (!config.localPort) {
+        local.sin_port = 0;
+        config.localPort = availablePort(local);
+        local.sin_port = htons(static_cast<unsigned short>(config.localPort));
+        std::cout << "33233 unavailable, using port " << config.localPort << '\n';
+    }
     Socket game(AF_INET);
     {
         l4d::Relay relay(config);
-        check(relay.command() == "connect 127.0.0.1:33233", "Wrong game command");
+        check(relay.command() == "connect 127.0.0.1:" + std::to_string(config.localPort),
+              "Wrong game command");
         check(relay.remoteAddress() == "::1", "Wrong remote address");
         expectFailure(config);
         roundTrip(game.fd, server.fd, local, std::string("one\0two", 7));

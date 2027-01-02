@@ -31,6 +31,15 @@ struct Udp {
     }
 };
 
+sockaddr_in localEndpoint(const std::wstring &ip)
+{
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    require(InetPtonW(AF_INET, ip.c_str(), &local.sin_addr) == 1, "Invalid IPv4 selection");
+    Udp(AF_INET).bindEphemeral(local); // Release the assigned port before clicking Start.
+    return local;
+}
+
 template<class Address, class Peer, int N>
 void transfer(SOCKET from, const Address &target, SOCKET to, Peer &sender, const char (&bytes)[N])
 {
@@ -78,7 +87,7 @@ struct TestSettings {
     }
 };
 
-int main()
+int run()
 {
     using l4d::Window;
     TestSettings settings;
@@ -102,6 +111,7 @@ int main()
                field(other, Window::LocalPort) == std::to_wstring(local) &&
                field(other, Window::RemotePort) == std::to_wstring(remote) &&
                field(other, Window::Local4) == initial4 && field(other, Window::Local6) == L"自动" &&
+               IsDlgButtonChecked(other, Window::LoopbackCommand) == BST_UNCHECKED &&
                bool(IsWindowEnabled(GetDlgItem(other, Window::Toggle))) == (*host != 0);
     };
     auto waitFor = [](auto ready, DWORD timeout) {
@@ -121,10 +131,21 @@ int main()
         return waitFor([&] { return IsWindowEnabled(item(Window::Toggle)); }, 4000);
     };
     HWND endpoint = item(Window::Endpoint);
+    HWND option = item(Window::LoopbackCommand);
+    auto optionVisible = [&] { return (GetWindowLongW(option, GWL_STYLE) & WS_VISIBLE) != 0; };
+    auto selectAddress = [&](const std::wstring &ip) {
+        HWND box = item(Window::Local4);
+        auto index = SendMessageW(box, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(ip.c_str()));
+        if (index == CB_ERR || SendMessageW(box, CB_SETCURSEL, index, 0) != index) return false;
+        SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(Window::Local4, CBN_SELCHANGE), reinterpret_cast<LPARAM>(box));
+        return text(Window::Local4) == ip && optionVisible() == (ip == L"127.0.0.1");
+    };
     auto click = [&] { SendMessageW(endpoint, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(2, 2)); };
     auto visible = [&] { return (GetWindowLongW(endpoint, GWL_STYLE) & WS_VISIBLE) != 0; };
 
-    if (!endpoint || visible() || IsWindowEnabled(item(Window::Toggle)) || IsWindowEnabled(item(Window::Copy)) ||
+    if (!endpoint || visible() || !option || optionVisible() != (initial4 == L"127.0.0.1") ||
+        IsDlgButtonChecked(hwnd, Window::LoopbackCommand) != BST_UNCHECKED ||
+        IsWindowEnabled(item(Window::Toggle)) || IsWindowEnabled(item(Window::Copy)) ||
         text(Window::Local4) != initial4 || text(Window::Local6) != L"自动" ||
         text(Window::LocalPort) != L"33233" || text(Window::RemotePort) != L"50721")
         return 2;
@@ -138,15 +159,16 @@ int main()
     if (item(Window::Diagnostics)) return 23;
 #endif
 
-    SendMessageW(item(Window::Local4), CB_SELECTSTRING, -1, reinterpret_cast<LPARAM>(L"127.0.0.1"));
-    if (text(Window::Local4) != L"127.0.0.1") return 17;
+    if (!selectAddress(L"127.0.0.1")) return 17;
     SetWindowTextW(item(Window::Server), L"::");
     if (!toggle() || visible() || !IsWindowEnabled(item(Window::Server)) || IsWindowEnabled(item(Window::Copy)))
         return 3;
     SetWindowTextW(item(Window::Server), L"  localhost  ");
     SetWindowTextW(item(Window::LocalPort), L"65536");
     if (!toggle() || visible() || text(Window::Status).find(L"65535") == std::wstring::npos) return 4;
-    for (int port : {33233, 33234}) {
+    int port = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        port = ntohs(localEndpoint(L"127.0.0.1").sin_port);
         SetWindowTextW(item(Window::LocalPort), std::to_wstring(port).c_str());
         if (!toggle() || !visible() || !IsWindowEnabled(item(Window::Copy)) ||
             IsWindowEnabled(item(Window::LocalPort)) || text(Window::Status) != L"转发中" ||
@@ -174,11 +196,11 @@ int main()
             !IsWindowEnabled(item(Window::LocalPort)) || IsWindowEnabled(item(Window::Copy))) return 13;
     }
     SetWindowTextW(item(Window::RemotePort), L"27015");
-    if (!toggle() || !visible() || !toggle() || !restored(L"localhost", 33234, 27015))
+    if (!toggle() || !visible() || !toggle() || !restored(L"localhost", port, 27015))
         return 18;
     SetWindowTextW(item(Window::Server), L"::");
     SetWindowTextW(item(Window::RemotePort), L"27016");
-    if (!toggle() || visible() || !restored(L"localhost", 33234, 27015)) return 19;
+    if (!toggle() || visible() || !restored(L"localhost", port, 27015)) return 19;
 
     for (auto literal : {L"::1", L"[::1]"}) {
         SetWindowTextW(item(Window::Server), literal);
@@ -189,7 +211,7 @@ int main()
         DWORD values = 0;
         if (RegQueryInfoKeyW(settings.key, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                              &values, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS ||
-            values != 2 || !restored(L"", 33234, 27016)) return 20;
+            values != 2 || !restored(L"", port, 27016)) return 20;
     }
     const DWORD invalid = 65536, zero = 0;
     const wchar_t badHost[] = L"::1";
@@ -204,18 +226,27 @@ int main()
         remote.sin6_family = AF_INET6;
         remote.sin6_addr = in6addr_loopback;
         server.bindEphemeral(remote);
-        sockaddr_in local{};
-        local.sin_family = AF_INET;
-        require(InetPtonW(AF_INET, ip.c_str(), &local.sin_addr) == 1, "Invalid IPv4 selection");
-        Udp(AF_INET).bindEphemeral(local); // Release the assigned port before clicking Start.
+        const auto local = localEndpoint(ip);
         const auto portText = std::to_wstring(ntohs(local.sin_port));
-        HWND box = item(Window::Local4);
-        auto index = SendMessageW(box, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(ip.c_str()));
-        require(index != CB_ERR && SendMessageW(box, CB_SETCURSEL, index, 0) == index, "Cannot select IPv4");
+        require(selectAddress(ip), "Incorrect loopback option visibility");
+        require(IsDlgButtonChecked(hwnd, Window::LoopbackCommand) == BST_UNCHECKED, "Stale loopback option");
         SetWindowTextW(item(Window::Server), L"::1");
         SetWindowTextW(item(Window::RemotePort), std::to_wstring(ntohs(remote.sin6_port)).c_str());
         SetWindowTextW(item(Window::LocalPort), portText.c_str());
-        require(toggle() && text(Window::Command) == L"connect " + ip + L":" + portText, "Incorrect game command");
+        const auto standard = L"connect " + ip + L":" + portText;
+        require(toggle() && text(Window::Command) == standard, "Incorrect game command");
+        if (ip == L"127.0.0.1") {
+            const auto compatible = L"net_usesocketsforloopback 1; " + standard;
+            SetWindowTextW(item(Window::Copy), L"已复制");
+            SendMessageW(option, BM_CLICK, 0, 0);
+            require(text(Window::Command) == compatible && text(Window::Copy) == L"复制(&C)",
+                    "Loopback command or copy state not updated");
+            SendMessageW(option, BM_CLICK, 0, 0);
+            require(text(Window::Command) == standard, "Cannot restore standard command");
+            SendMessageW(option, BM_CLICK, 0, 0);
+            require(text(Window::Command) == compatible && text(Window::Endpoint).find(L"::1") == std::wstring::npos,
+                    "Compatibility toggle changed private endpoint");
+        }
 #ifdef L4D2_DIAGNOSTICS
         require(text(Window::Diagnostics) == zeroStats, "Counters not reset on start");
 #endif
@@ -237,17 +268,23 @@ int main()
                 "Incorrect reply counters");
 #endif
         require(toggle() && text(Window::Command).empty(), "Cannot stop forwarding");
+        require(restored(L"", ntohs(local.sin_port), ntohs(remote.sin6_port)), "Unexpected persisted options");
 #ifdef L4D2_DIAGNOSTICS
         require(text(Window::Diagnostics) == zeroStats, "Counters not reset on stop");
 #endif
     };
+    roundTrip(L"127.0.0.1");
+    if (initial4 != L"127.0.0.1") roundTrip(initial4);
+    std::cout << "Win32 window tests passed\n";
+    return 0;
+}
+
+int main()
+{
     try {
-        roundTrip(L"127.0.0.1");
-        if (initial4 != L"127.0.0.1") roundTrip(initial4);
+        return run();
     } catch (const std::exception &error) {
         std::cerr << "Win32 relay test: " << error.what() << '\n';
         return 22;
     }
-    std::cout << "Win32 window tests passed\n";
-    return 0;
 }
